@@ -23,7 +23,7 @@ index 78fb6c3..34738d4 100644
              subclass(AddonsSettingsRoute::class, AddonsSettingsRoute.serializer())
              subclass(PluginsSettingsRoute::class, PluginsSettingsRoute.serializer())
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/MainAppContent.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/MainAppContent.kt
-index 3ed1e65..35bb5dd 100644
+index 3ed1e65..c9fe8ed 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/MainAppContent.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/MainAppContent.kt
 @@ -91,6 +91,9 @@ import com.nuvio.app.features.addons.AddonRepository
@@ -36,14 +36,18 @@ index 3ed1e65..35bb5dd 100644
  import com.nuvio.app.features.cloud.CloudLibraryContentType
  import com.nuvio.app.features.cloud.CloudLibraryFile
  import com.nuvio.app.features.cloud.CloudLibraryItem
-@@ -782,6 +785,17 @@ internal fun MainAppContent(
+@@ -782,6 +785,21 @@ internal fun MainAppContent(
                          AppDeepLinkRepository.markConsumed(deepLink)
                      }
  
-+                    is AppDeepLink.Clip, is AppDeepLink.ClipFile -> {
++                    is AppDeepLink.Clip, is AppDeepLink.ClipFile, AppDeepLink.ClipHome -> {
 +                        appGateController?.appReady?.first { it }
-+                        activateTab(AppScreenTab.Home)
-+                        val source = if (deepLink is AppDeepLink.ClipFile) deepLink.fileUrl else (deepLink as AppDeepLink.Clip).url
++                        if (deepLink != AppDeepLink.ClipHome) activateTab(AppScreenTab.Home)
++                        val source = when (deepLink) {
++                            is AppDeepLink.ClipFile -> deepLink.fileUrl
++                            is AppDeepLink.Clip -> deepLink.url
++                            else -> ""
++                        }
 +                        navController.navigate(ClipFinderRoute(source = source, title = CLIP_FINDER_TITLE)) {
 +                            launchSingleTop = true
 +                            popUpTo<ClipFinderRoute> { inclusive = true }
@@ -54,7 +58,7 @@ index 3ed1e65..35bb5dd 100644
                      null -> Unit
                  }
              }
-@@ -1090,6 +1104,28 @@ internal fun MainAppContent(
+@@ -1090,6 +1108,28 @@ internal fun MainAppContent(
              )
          }
  
@@ -83,7 +87,7 @@ index 3ed1e65..35bb5dd 100644
          val onPlay: ContentPlayAction =
              { type, videoId, parentMetaId, parentMetaType, title, logo, poster, background, seasonNumber, episodeNumber, episodeTitle, episodeThumbnail, pauseDescription, resumePositionMs ->
                  launchPlaybackWithDownloadPreference(
-@@ -1719,6 +1755,11 @@ internal fun MainAppContent(
+@@ -1719,6 +1759,11 @@ internal fun MainAppContent(
                          }
                      }
                  }
@@ -150,10 +154,10 @@ index f718b5c..184f377 100644
                          forceInternal = !openExternally,
                      )
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/core/deeplink/AppUrlBridge.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/core/deeplink/AppUrlBridge.kt
-index 5f8e33f..b1c33ad 100644
+index 5f8e33f..2308ca2 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/core/deeplink/AppUrlBridge.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/core/deeplink/AppUrlBridge.kt
-@@ -26,6 +26,14 @@ internal sealed interface AppDeepLink {
+@@ -26,6 +26,16 @@ internal sealed interface AppDeepLink {
      data class Party(
          val code: String,
      ) : AppDeepLink
@@ -165,10 +169,12 @@ index 5f8e33f..b1c33ad 100644
 +    data class ClipFile(
 +        val fileUrl: String,
 +    ) : AppDeepLink
++
++    data object ClipHome : AppDeepLink
  }
  
  internal object AppDeepLinkRepository {
-@@ -68,6 +76,7 @@ fun buildMetaDeepLinkUrl(
+@@ -68,6 +78,7 @@ fun buildMetaDeepLinkUrl(
  fun buildDownloadsDeepLinkUrl(): String = "nuvio://downloads"
  
  internal fun parseAppDeepLink(url: String): AppDeepLink? {
@@ -176,16 +182,16 @@ index 5f8e33f..b1c33ad 100644
      val parsedUrl = runCatching { Url(url) }.getOrNull() ?: return null
      val scheme = parsedUrl.protocol.name.lowercase()
      if (scheme == "stremio") {
-@@ -104,6 +113,8 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
+@@ -104,6 +115,8 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
  
          "party" -> partyDeepLink(pathSegments.firstOrNull() ?: firstParameter(parsedUrl, "code"))
  
-+        "clip" -> clipDeepLink(firstParameter(parsedUrl, "url"))
++        "clip" -> if (parsedUrl.parameters.contains("url")) clipDeepLink(firstParameter(parsedUrl, "url")) else AppDeepLink.ClipHome
 +
          "auth" -> null
  
          else -> {
-@@ -119,6 +130,22 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
+@@ -119,6 +132,22 @@ internal fun parseAppDeepLink(url: String): AppDeepLink? {
  private fun partyDeepLink(code: String?): AppDeepLink.Party? =
      code?.let(::normalizePartyCode)?.takeIf { it.length == PARTY_CODE_LENGTH }?.let(AppDeepLink::Party)
  
@@ -467,6 +473,116 @@ index 0000000..03a8d49
 +                { it },
 +            ),
 +        ).map { ordered[it] }
++    }
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderEntry.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderEntry.kt
+new file mode 100644
+index 0000000..eb1d6f4
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderEntry.kt
+@@ -0,0 +1,29 @@
++package com.nuvio.app.features.clipfinder
++
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.ContentCut
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.runtime.Composable
++import com.nuvio.app.core.deeplink.handleAppUrl
++import io.ktor.http.encodeURLParameter
++
++/** Opens the Clip finder start screen (the same way a shared clip opens it, without a link). */
++fun openClipFinder() = handleAppUrl("nuvio://clip")
++
++/** The app address that opens Clip finder on [link]. */
++internal fun clipLinkUrl(link: String): String = "nuvio://clip?url=" + link.encodeURLParameter()
++
++/** Scissors button for a screen header. Hidden when Clip finder is not available on this device. */
++@Composable
++fun ClipFinderButton() {
++    if (ClipFinderBridge.current() == null) return
++    IconButton(onClick = ::openClipFinder) {
++        Icon(
++            imageVector = Icons.Rounded.ContentCut,
++            contentDescription = CLIP_FINDER_TITLE,
++            tint = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++    }
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderHome.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderHome.kt
+new file mode 100644
+index 0000000..67b289e
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderHome.kt
+@@ -0,0 +1,69 @@
++package com.nuvio.app.features.clipfinder
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalClipboardManager
++import androidx.compose.ui.unit.dp
++import com.nuvio.app.core.deeplink.handleAppUrl
++import com.nuvio.app.core.ui.Chip
++import com.nuvio.app.core.ui.NuvioInputField
++import com.nuvio.app.core.ui.NuvioPrimaryButton
++import com.nuvio.app.core.ui.NuvioScreen
++import com.nuvio.app.core.ui.NuvioScreenHeader
++import com.nuvio.app.core.ui.NuvioSectionLabel
++import com.nuvio.app.core.ui.NuvioSurfaceCard
++import com.nuvio.app.core.ui.nuvio
++
++private const val PASTE_MAX_LENGTH = 4000
++
++/** Clip finder opened from inside the app: no clip yet, so paste a link. Nothing runs until a link is given. */
++@Composable
++internal fun ClipFinderHome(onBack: () -> Unit) {
++    val colors = MaterialTheme.nuvio.colors
++    val clipboard = LocalClipboardManager.current
++    var pasted by rememberSaveable { mutableStateOf("") }
++    val link = firstLink(pasted)
++
++    NuvioScreen {
++        item { NuvioScreenHeader(title = CLIP_FINDER_TITLE, onBack = onBack) }
++        item {
++            NuvioSurfaceCard {
++                NuvioSectionLabel("Paste a link")
++                NuvioInputField(
++                    value = pasted,
++                    onValueChange = { pasted = it.take(PASTE_MAX_LENGTH) },
++                    placeholder = "TikTok or Instagram link",
++                    modifier = Modifier.padding(vertical = 8.dp),
++                )
++                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
++                    Chip(
++                        label = "Paste",
++                        selected = false,
++                        onClick = { clipboard.getText()?.text?.let { pasted = it.take(PASTE_MAX_LENGTH) } },
++                    )
++                }
++                NuvioPrimaryButton(
++                    text = "Find this clip",
++                    enabled = link != null,
++                    onClick = { link?.let { handleAppUrl(clipLinkUrl(it)) } },
++                )
++            }
++        }
++        item {
++            Text(
++                text = "Or share a clip from TikTok or Instagram and pick Nuvio.",
++                style = MaterialTheme.typography.bodySmall,
++                color = colors.textMuted,
++            )
++        }
 +    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderNative.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderNative.kt
@@ -778,10 +894,10 @@ index 0000000..fe1e422
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
 new file mode 100644
-index 0000000..3673c16
+index 0000000..f186186
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,449 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -798,6 +914,7 @@ index 0000000..3673c16
 +import kotlinx.coroutines.flow.update
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withContext
 +import kotlinx.coroutines.withTimeoutOrNull
 +
 +/**
@@ -819,6 +936,7 @@ index 0000000..3673c16
 +    private val work: CoroutineContext = Dispatchers.Default,
 +    private val youtube: ClipYouTubeFinder? = null,
 +    private val webGet: suspend (String, Map<String, String>) -> ClipWebReply = { _, _ -> ClipWebReply(0, "") },
++    private val fill: ClipShowFill? = null,
 +) {
 +    private val showSearch = ClipShowSearch(finder, loadEpisodes, subtitles, now, work)
 +
@@ -1042,6 +1160,10 @@ index 0000000..3673c16
 +                        it.copy(youtube = videos, openYouTube = opens(clues, videos, answers)).withNote("Timings", timings.line())
 +                    }
 +                }
++                // A confident find keeps the rest of the show's subtitles for the next clip (cancelled with the run).
++                // Off the main thread: it reads and parses subtitle files while the answer is on screen.
++                val kept = if (top.candidate.confident) fill?.let { clipQuietly { withContext(work) { it.run(top.show) } } } else null
++                if (kept != null && kept > 0) note("Kept for next time", "$kept subtitle files of ${top.show.name}")
 +                return
 +            }
 +            if (tube != null) change { it.copy(progress = "Checking the YouTube videos") }
@@ -1220,17 +1342,17 @@ index 0000000..3673c16
 +        /** Notes of a search; removed when a typed show name starts a new search. */
 +        private val SEARCH_NOTES = setOf(
 +            "Show typed", "Known titles", "Searches", "Names heard", "Name check", "Show guesses", "Search", "Subtitles",
-+            "Match", "Candidates", "Matched subtitle", "Show from the caption", "Timings", "Stream order", "Player",
++            "Match", "Candidates", "Matched subtitle", "Show from the caption", "Timings", "Stream order", "Player", "Kept for next time",
 +            "Player subtitles",
 +        )
 +    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
 new file mode 100644
-index 0000000..88cf168
+index 0000000..cf0a6c9
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,108 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import androidx.compose.material3.MaterialTheme
@@ -1275,6 +1397,10 @@ index 0000000..88cf168
 +    onOpen: (ClipAnswer, Long) -> Unit = { _, _ -> },
 +    onShow: (ShowGuess) -> Unit = {},
 +) {
++    if (source.isBlank()) {
++        ClipFinderHome(onBack = onBack)
++        return
++    }
 +    val colors = MaterialTheme.nuvio.colors
 +    val current by ClipFinderSession.state.collectAsStateWithLifecycle()
 +    val state = if (current.source == source) current else ClipFinderState(source = source)
@@ -1337,10 +1463,10 @@ index 0000000..88cf168
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
 new file mode 100644
-index 0000000..dfeedaa
+index 0000000..a5ba002
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,259 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.addons.AddonRepository
@@ -1402,15 +1528,18 @@ index 0000000..dfeedaa
 +            write = { text -> native?.settingWrite(ClipMemory.KEY, text) },
 +            now = ::epochMs,
 +        ).also { this@ClipFinderSession.memory = it }
++        val subtitles = EpisodeSubtitleSource({ type, id -> clipListSubtitlesOrFail(type, id) }, ::clipDownloadText, cache, ::epochMs)
++        val loadEpisodes: suspend (ShowGuess) -> List<ClipEpisode> = { show -> episodeCache.load(show, ::clipLoadEpisodes) }
 +        val created = ClipFinderPipeline(
 +            native = native,
 +            finder = ClipShowFinder(::clipSearchShows, ::clipPopularShows, memory) { prompt -> clipAskModel(native, prompt) },
-+            loadEpisodes = { show -> episodeCache.load(show, ::clipLoadEpisodes) },
-+            subtitles = EpisodeSubtitleSource({ type, id -> clipListSubtitles(type, id) }, ::clipDownloadText, cache, ::epochMs),
++            loadEpisodes = loadEpisodes,
++            subtitles = subtitles,
 +            memory = memory,
 +            now = ::epochMs,
 +            youtube = ClipYouTubeFinder(::clipWebGet, ::clipWebPost),
 +            webGet = ::clipWebGet,
++            fill = ClipShowFill(loadEpisodes, subtitles, ::epochMs),
 +        )
 +        pipeline = created
 +        val armed = ClipPlayTargets.current()
@@ -1572,6 +1701,19 @@ index 0000000..dfeedaa
 +            async { clipQuietly(10_000L) { ClipSubtitleList.parse(fetchAddonResponseText(request.url), request.addonName) }.orEmpty() }
 +        }.awaitAll().flatten()
 +    }
++
++/**
++ * [clipListSubtitles] for the episode search: when there are subtitle add-ons and every one of them failed (a
++ * timeout or an error, not an empty list), it throws, so the search counts a failed list ("N lists failed" in
++ * Details) instead of taking it for "no subtitles".
++ */
++internal suspend fun clipListSubtitlesOrFail(type: String, subtitleId: String): List<ClipSubtitleLink> = coroutineScope {
++    val answers = addonSubtitleRequests(type, subtitleId, null).map { request ->
++        async { clipQuietly(10_000L) { ClipSubtitleList.parse(fetchAddonResponseText(request.url), request.addonName) } }
++    }.awaitAll()
++    if (answers.isNotEmpty() && answers.all { it == null }) throw IllegalStateException("every subtitle add-on failed")
++    answers.filterNotNull().flatten()
++}
 +
 +internal suspend fun clipDownloadText(url: String): String = httpGetTextWithHeaders(url, emptyMap())
 +
@@ -1878,6 +2020,24 @@ index 0000000..4ae71e2
 +    private fun size(text: String): String = "${text.length / 1024} KB"
 +
 +    private fun yesNo(value: Boolean): String = if (value) "yes" else "no"
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInput.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInput.kt
+new file mode 100644
+index 0000000..e4d20d7
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInput.kt
+@@ -0,0 +1,12 @@
++package com.nuvio.app.features.clipfinder
++
++import com.nuvio.app.core.deeplink.AppDeepLink
++import com.nuvio.app.core.deeplink.parseAppDeepLink
++
++private val LINK = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
++
++/** The first web link in pasted text (a shared message has words around it), or null when Clip finder cannot use it. */
++internal fun firstLink(text: String): String? {
++    val link = LINK.find(text)?.value?.trimEnd('.', ',', ')', '!', '"', '\'') ?: return null
++    return link.takeIf { parseAppDeepLink(clipLinkUrl(it)) is AppDeepLink.Clip }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipMatcher.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipMatcher.kt
 new file mode 100644
@@ -3028,7 +3188,7 @@ index 0000000..9163232
 +    }
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetch.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetch.kt
 new file mode 100644
-index 0000000..9d9a16f
+index 0000000..3ddfe58
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetch.kt
 @@ -0,0 +1,53 @@
@@ -3043,7 +3203,7 @@ index 0000000..9d9a16f
 + * Work done while the clip is still being listened to (listening is slow and needs no network). When
 + * the page alone names a show strongly (score 90 or more: an exact hashtag, a keyword of the page, this
 + * poster's last show), its episode list and the subtitles of its first 36 episodes (hinted episode and
-+ * season first) are fetched into the cache, with 6 fetches going at any time. The search after listening
++ * season first) are fetched into the cache, with 10 fetches going at any time. The search after listening
 + * then reads them from the cache. The pipeline cancels this as soon as listening ends; what was fetched stays cached.
 + */
 +class ClipPrefetch(
@@ -3082,7 +3242,7 @@ index 0000000..9d9a16f
 +    companion object {
 +        const val STRONG = 90
 +        const val MAX_EPISODES = 36
-+        private const val IN_FLIGHT = 6
++        private const val IN_FLIGHT = 10
 +    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipQuietly.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipQuietly.kt
@@ -3110,6 +3270,55 @@ index 0000000..d870400
 +            null
 +        }
 +    return if (timeoutMs == null) attempt() else withTimeoutOrNull(timeoutMs) { attempt() }
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFill.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFill.kt
+new file mode 100644
+index 0000000..ca83065
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFill.kt
+@@ -0,0 +1,43 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
++
++/**
++ * After a confident find: fetches the subtitles of the rest of the show into the disk cache, so the next clip of
++ * this show is searched from disk with no network. 4 files at a time, at most [BUDGET_MS] from the start of [run]
++ * ([now] is the clock). Episodes already cached are skipped; a movie (one entry) is skipped. It runs inside the
++ * run's job, so a new run or a typed search cancels it; what was fetched stays cached.
++ */
++class ClipShowFill(
++    private val loadEpisodes: suspend (ShowGuess) -> List<ClipEpisode>,
++    private val subtitles: EpisodeSubtitleSource,
++    private val now: () -> Long,
++) {
++    /** Returns how many subtitle files were fetched and kept. */
++    suspend fun run(show: ShowGuess): Int {
++        val episodes = loadEpisodes(show)
++        if (episodes.size < 2) return 0
++        val deadline = now() + BUDGET_MS
++        return coroutineScope {
++            val gate = Semaphore(IN_FLIGHT)
++            episodes.map { episode ->
++                async {
++                    gate.withPermit {
++                        now() < deadline &&
++                            subtitles.cachedCues(show.metaId, episode) == null &&
++                            subtitles.cues(show.metaId, episode) != null
++                    }
++                }
++            }.awaitAll().count { it }
++        }
++    }
++
++    companion object {
++        const val BUDGET_MS = 3 * 60 * 1000L
++        private const val IN_FLIGHT = 4
++    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinder.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinder.kt
 new file mode 100644
@@ -3392,10 +3601,10 @@ index 0000000..67e7526
 +    listOfNotNull(show.year, if (show.type == "movie") "Movie" else "Series").joinToString(" · ")
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt
 new file mode 100644
-index 0000000..20ca0c4
+index 0000000..b486da7
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,182 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -3500,6 +3709,7 @@ index 0000000..20ca0c4
 +        var candidates = emptyList<ClipCandidate>()
 +        var tried = 0
 +        var withSubtitles = 0
++        var listFailed = 0
 +        if (lists.isNotEmpty()) {
 +            // Names heard that point to one show settle it: search that show alone, as before.
 +            val searched = if (namesPickedOne) lists.take(1) else lists
@@ -3517,9 +3727,10 @@ index 0000000..20ca0c4
 +            candidates = result.candidates
 +            tried = result.tried
 +            withSubtitles = result.withSubtitles
++            listFailed = result.listFailed
 +            if (!result.decisive && result.tried < mixed.size) note("Search", "stopped at the time limit in $showNames")
 +        }
-+        note("Subtitles", "$withSubtitles of $tried episodes")
++        note("Subtitles", "$withSubtitles of $tried episodes" + if (listFailed > 0) ", $listFailed lists failed" else "")
 +        if (tried == 0) return ClipShowOutcome(failure = ClipMessages.NO_EPISODES)
 +        if (withSubtitles == 0) return ClipShowOutcome(failure = ClipMessages.NO_SUBTITLES)
 +        note("Match", matchNote(lines, candidates))
@@ -4153,10 +4364,10 @@ index 0000000..31260af
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSource.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSource.kt
 new file mode 100644
-index 0000000..76e2fb9
+index 0000000..8216218
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSource.kt
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,238 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.PlayerSubtitleCueParser
@@ -4223,7 +4434,7 @@ index 0000000..76e2fb9
 +    private val download: suspend (url: String) -> String,
 +    private val cache: ClipSubtitleCache,
 +    private val now: () -> Long,
-+    private val inFlight: Int = 6,
++    private val inFlight: Int = 10,
 +) {
 +    data class SearchResult(
 +        /** The episodes behind [candidates], to carry into the search of the next show. */
@@ -4232,6 +4443,8 @@ index 0000000..76e2fb9
 +        val tried: Int,
 +        val withSubtitles: Int,
 +        val decisive: Boolean,
++        /** Episodes whose subtitle list request failed (a timeout or an error), not "listed nothing". */
++        val listFailed: Int = 0,
 +    )
 +
 +    /**
@@ -4258,7 +4471,8 @@ index 0000000..76e2fb9
 +        var candidates = if (keep.isEmpty()) emptyList() else ClipMatcher.match(lines, keep)
 +        var tried = 0
 +        var withSubtitles = 0
-+        val landed = Channel<Pair<ClipEpisode, List<SubtitleSyncCue>?>>(Channel.UNLIMITED)
++        var listFailed = 0
++        val landed = Channel<Triple<ClipEpisode, List<SubtitleSyncCue>?, Boolean>>(Channel.UNLIMITED)
 +        val position = episodes.withIndex().associate { it.value.videoId to it.index }
 +        fun showOf(episode: ClipEpisode) = showIds[episode.videoId] ?: showId
 +        // Files already on disk need no network: match them all first, and stop here when that is decisive.
@@ -4283,12 +4497,13 @@ index 0000000..76e2fb9
 +            while (running < inFlight && next < queue.size && now() < deadlineMs) {
 +                val episode = queue[next++]
 +                running++
-+                launch { landed.send(episode to cues(showOf(episode), episode)) }
++                launch { landed.send(fetch(showOf(episode), episode).let { Triple(episode, it.first, it.second) }) }
 +            }
 +            if (running == 0) break
-+            val (landedEpisode, found) = landed.receive()
++            val (landedEpisode, found, failed) = landed.receive()
 +            running--
 +            tried++
++            if (failed) listFailed++
 +            if (found != null) {
 +                withSubtitles++
 +                fetched?.add(landedEpisode.videoId)
@@ -4301,10 +4516,10 @@ index 0000000..76e2fb9
 +            onProgress(tried, episodes.size, withSubtitles)
 +            if (isDecisive(candidates)) {
 +                this.coroutineContext.cancelChildren()
-+                return@coroutineScope SearchResult(best, candidates, tried, withSubtitles, decisive = true)
++                return@coroutineScope SearchResult(best, candidates, tried, withSubtitles, decisive = true, listFailed = listFailed)
 +            }
 +        }
-+        SearchResult(best, candidates, tried, withSubtitles, decisive = false)
++        SearchResult(best, candidates, tried, withSubtitles, decisive = false, listFailed = listFailed)
 +    }
 +
 +    /** The cues of an episode already in the disk cache, or null. No network. */
@@ -4322,10 +4537,13 @@ index 0000000..76e2fb9
 +     * Cues of one episode: from the cache, else the first English subtitle that parses (2 tried). Null when none.
 +     * An episode whose add-ons listed files but none English is marked in the cache for a week, so later runs skip it.
 +     */
-+    suspend fun cues(showId: String, episode: ClipEpisode): List<SubtitleSyncCue>? {
++    suspend fun cues(showId: String, episode: ClipEpisode): List<SubtitleSyncCue>? = fetch(showId, episode).first
++
++    /** [cues] plus whether the add-on's list request failed (timeout or error), as against listing nothing. */
++    internal suspend fun fetch(showId: String, episode: ClipEpisode): Pair<List<SubtitleSyncCue>?, Boolean> {
 +        val key = "$showId/${episode.videoId}"
-+        cachedCues(showId, episode)?.let { return it }
-+        if (markedNone(key)) return null
++        cachedCues(showId, episode)?.let { return it to false }
++        if (markedNone(key)) return null to false
 +        val listed = clipQuietly(LIST_TIMEOUT_MS) { listSubtitles(episode.type, episode.subtitleId) }
 +        val links = listed.orEmpty()
 +            .filter { isEnglish(it.language) }
@@ -4336,9 +4554,9 @@ index 0000000..76e2fb9
 +            val cues = runCatching { PlayerSubtitleCueParser.parse(text, link.url) }.getOrDefault(emptyList())
 +            if (cues.size < MIN_CUES) continue
 +            runCatching { cache.write(key, linkLine(link) + encodeCues(cues)) }
-+            return cues
++            return cues to false
 +        }
-+        return null
++        return null to (listed == null)
 +    }
 +
 +    /** The file an episode's cached cues came from; null for cues cached before 7e. */
@@ -4674,6 +4892,26 @@ index 8b798f8..9cfd709 100644
              if (input.autoRetries < MAX_AUTO_RETRIES) {
                  val delay = 15 * (1 shl input.autoRetries)
                  val action = if (input.hasResumeData) {
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
+index 376584a..8c1474e 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
+@@ -81,6 +81,7 @@ import com.nuvio.app.features.cloud.CloudLibraryItemType
+ import com.nuvio.app.features.cloud.CloudLibraryRepository
+ import com.nuvio.app.features.cloud.CloudLibraryUiState
+ import com.nuvio.app.features.debrid.DebridSettingsRepository
++import com.nuvio.app.features.clipfinder.ClipFinderButton
+ import com.nuvio.app.features.home.HomeCatalogSection
+ import com.nuvio.app.features.home.MetaPreview
+ import com.nuvio.app.features.home.components.HomeEmptyStateCard
+@@ -365,6 +366,7 @@ fun LibraryScreen(
+                                         }
+                                     }
+                                 }
++                                ClipFinderButton()
+                                 if (onDownloadsClick != null) {
+                                     LibraryDownloadsButton(onClick = onDownloadsClick)
+                                 }
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerScreenContent.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerScreenContent.kt
 index 6481f0d..e55a692 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerScreenContent.kt
@@ -4698,6 +4936,40 @@ index 6481f0d..e55a692 100644
          runtime.RenderPlayerRuntimeUi(
              partyPanelWidth = partyPanelWidth,
              partyPanelInset = partyPanelInset,
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsRootPage.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsRootPage.kt
+index 6b434ac..fc6d42b 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsRootPage.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsRootPage.kt
+@@ -3,8 +3,12 @@ package com.nuvio.app.features.settings
+ import androidx.compose.foundation.lazy.LazyListScope
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.filled.People
++import androidx.compose.material.icons.rounded.ContentCut
+ import androidx.compose.material.icons.rounded.Groups
+ import androidx.compose.runtime.Composable
++import com.nuvio.app.features.clipfinder.CLIP_FINDER_TITLE
++import com.nuvio.app.features.clipfinder.ClipFinderBridge
++import com.nuvio.app.features.clipfinder.openClipFinder
+ import nuvio.composeapp.generated.resources.*
+ import org.jetbrains.compose.resources.StringResource
+ import org.jetbrains.compose.resources.stringResource
+@@ -47,6 +51,16 @@ internal fun LazyListScope.settingsRootContent(
+                                 onClick = onWatchPartyClick,
+                             )
+                         }
++                        if (ClipFinderBridge.current() != null) {
++                            SettingsGroupDivider(isTablet = isTablet)
++                            SettingsNavigationRow(
++                                title = CLIP_FINDER_TITLE,
++                                description = "Find the episode and moment of a TikTok or Instagram clip",
++                                icon = Icons.Rounded.ContentCut,
++                                isTablet = isTablet,
++                                onClick = ::openClipFinder,
++                            )
++                        }
+                     }
+                     SettingsCategory.Look -> {
+                         SettingsPageRow(
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/streams/StreamLaunchStore.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/streams/StreamLaunchStore.kt
 index 04c0e10..1959271 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/streams/StreamLaunchStore.kt
@@ -4725,7 +4997,7 @@ index 0000000..e0a1080
 +@Serializable
 +data class ClipFinderRoute(val source: String, override val title: String = "") : AppRoute
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/core/deeplink/AppUrlBridgeTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/core/deeplink/AppUrlBridgeTest.kt
-index a1e48f9..5a54ebd 100644
+index a1e48f9..6eaea21 100644
 --- a/composeApp/src/commonTest/kotlin/com/nuvio/app/core/deeplink/AppUrlBridgeTest.kt
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/core/deeplink/AppUrlBridgeTest.kt
 @@ -1,5 +1,6 @@
@@ -4735,7 +5007,7 @@ index a1e48f9..5a54ebd 100644
  import kotlin.test.Test
  import kotlin.test.assertEquals
  import kotlin.test.assertNull
-@@ -74,4 +75,52 @@ class AppUrlBridgeTest {
+@@ -74,4 +75,57 @@ class AppUrlBridgeTest {
      fun `does not treat non-host stremio link as addon install`() {
          assertNull(parseAppDeepLink("stremio://detail/series/tt0944947"))
      }
@@ -4759,8 +5031,13 @@ index a1e48f9..5a54ebd 100644
 +    }
 +
 +    @Test
++    fun `clip address without a link opens the Clip finder start screen`() {
++        assertEquals(AppDeepLink.ClipHome, parseAppDeepLink("nuvio://clip"))
++        assertNull(parseAppDeepLink("nuvio://clip?url=ftp://x"))
++    }
++
++    @Test
 +    fun `rejects clip links without a usable web address`() {
-+        assertNull(parseAppDeepLink("nuvio://clip"))
 +        assertNull(parseAppDeepLink("nuvio://clip?url="))
 +        assertNull(parseAppDeepLink("nuvio://clip?url=%20%20"))
 +        assertNull(parseAppDeepLink("nuvio://clip?url=javascript%3Aalert(1)"))
@@ -4985,10 +5262,10 @@ index 0000000..d292337
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderNavigationTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderNavigationTest.kt
 new file mode 100644
-index 0000000..7be8ff0
+index 0000000..31e890e
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderNavigationTest.kt
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,44 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import androidx.navigation3.runtime.NavBackStack
@@ -5024,13 +5301,21 @@ index 0000000..7be8ff0
 +        open(navigator, clipA)
 +        assertEquals(listOf(TabsRoute, clipA), navigator.routes)
 +    }
++
++    @Test
++    fun `opening a link from the start screen replaces the start screen`() {
++        val home = ClipFinderRoute("")
++        val navigator = NuvioNavigator(NavBackStack<NavKey>(TabsRoute, home))
++        open(navigator, clipA)
++        assertEquals(listOf(TabsRoute, clipA), navigator.routes)
++    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
 new file mode 100644
-index 0000000..3693661
+index 0000000..4ec8f81
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,437 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.EmptyCoroutineContext
@@ -5142,6 +5427,7 @@ index 0000000..3693661
 +        val load: suspend (ShowGuess) -> List<ClipEpisode> = { episodes },
 +        val popular: suspend () -> List<ShowGuess> = { emptyList() },
 +        val stored: MutableMap<String, String> = mutableMapOf(),
++        val withFill: Boolean = false,
 +    ) {
 +        val states = mutableListOf<ClipFinderState>()
 +        val last: ClipFinderState get() = states.last()
@@ -5149,7 +5435,8 @@ index 0000000..3693661
 +
 +        private fun pipeline(): ClipFinderPipeline {
 +            val subtitles = EpisodeSubtitleSource({ _, id -> addon.list(id) }, { url -> addon.download(url) }, MapSubtitleCache(), { 0L })
-+            return ClipFinderPipeline(native, ClipShowFinder(search, popular, memory), load, subtitles, memory, { 0L }, EmptyCoroutineContext)
++            val fill = if (withFill) ClipShowFill(load, subtitles, { 0L }) else null
++            return ClipFinderPipeline(native, ClipShowFinder(search, popular, memory), load, subtitles, memory, { 0L }, EmptyCoroutineContext, fill = fill)
 +        }
 +
 +        suspend fun run(source: String = link) = pipeline().run(source) { states += it }
@@ -5187,9 +5474,34 @@ index 0000000..3693661
 +            ),
 +            h.last.notes.map { it.label },
 +        )
-+        assertTrue(h.addon.listCalls <= 6, "the hinted episode must be in the first batch")
++        assertTrue(h.addon.listCalls <= 10, "the hinted episode must be in the first batch")
 +        assertEquals("\"Made Up Show\": 1", h.last.notes.first { it.label == "Searches" }.value)
 +        assertEquals("0 popular, 0 shared before", h.last.notes.first { it.label == "Known titles" }.value)
++    }
++
++    @Test
++    fun `after a confident answer the rest of the show is fetched for next time`() = runTest {
++        val more = (1..40).map { ClipEpisode("tt001:3:$it", "tt001:3:$it", "series", 3, it, "Later $it") }
++        val all = episodes + more
++        val addon = FakeSubtitleAddon(texts + more.associate { it.videoId to ClipTestText.cueTexts(300 + it.episode!!) })
++        val h = Harness(FakeNative(pageJson = pageJson(), lines = clipLines), addon = addon, load = { all }, withFill = true)
++        h.run()
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertEquals("tt001:2:5", h.last.answers.first().candidate.videoId)
++        assertEquals(all.size, addon.downloaded.toSet().size, "every episode was fetched, searched or filled")
++        val kept = h.last.notes.first { it.label == "Kept for next time" }.value
++        assertTrue(kept.endsWith(" subtitle files of Made Up Show"), kept)
++        assertTrue(kept.substringBefore(' ').toInt() in 1 until all.size, kept)
++    }
++
++    @Test
++    fun `a weak answer starts no fill`() = runTest {
++        val twin = texts + ("tt001:2:6" to texts.getValue("tt001:2:5"))
++        val h = Harness(FakeNative(pageJson = pageJson(), lines = clipLines), addon = FakeSubtitleAddon(twin), withFill = true)
++        h.run()
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertFalse(h.last.answers.first().candidate.confident)
++        assertTrue(h.last.notes.none { it.label == "Kept for next time" })
 +    }
 +
 +    @Test
@@ -5224,7 +5536,7 @@ index 0000000..3693661
 +        assertEquals(ClipStage.Done, h.last.stage)
 +        assertEquals("tt001:2:5", h.last.answers.first().candidate.videoId)
 +        assertEquals("Made Up Show S2E5 | bako ritu", h.last.notes.first { it.label == "Text on screen" }.value)
-+        assertTrue(h.addon.listCalls <= 6, "the episode named on screen must be in the first batch")
++        assertTrue(h.addon.listCalls <= 10, "the episode named on screen must be in the first batch")
 +    }
 +
 +    @Test
@@ -6089,6 +6401,61 @@ index 0000000..d87bb15
 +        assertEquals("Made Up Show S2E5 the lamp scene #madeupshow", fromMeta.caption)
 +        assertEquals("sample.user", fromMeta.author)
 +        assertEquals(emptyList(), fromMeta.videoUrls)
++    }
++}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInputTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInputTest.kt
+new file mode 100644
+index 0000000..da20548
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInputTest.kt
+@@ -0,0 +1,49 @@
++package com.nuvio.app.features.clipfinder
++
++import com.nuvio.app.core.deeplink.AppDeepLink
++import com.nuvio.app.core.deeplink.parseAppDeepLink
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertNull
++
++class ClipLinkInputTest {
++    private val link = "https://www.tiktok.com/@someone/video/123"
++
++    @Test
++    fun `a plain link is kept`() {
++        assertEquals(link, firstLink(link))
++    }
++
++    @Test
++    fun `a link inside a sentence is found`() {
++        assertEquals(link, firstLink("look at this $link it is great"))
++    }
++
++    @Test
++    fun `trailing punctuation is trimmed`() {
++        assertEquals(link, firstLink("(see $link)."))
++        assertEquals(link, firstLink("\"$link\", wow!"))
++    }
++
++    @Test
++    fun `text without a link gives nothing`() {
++        assertNull(firstLink("no link here"))
++        assertNull(firstLink(""))
++    }
++
++    @Test
++    fun `an ftp link gives nothing`() {
++        assertNull(firstLink("ftp://example.test/video"))
++    }
++
++    @Test
++    fun `a link over 2048 characters gives nothing`() {
++        assertNull(firstLink("https://www.tiktok.com/@someone/video/" + "1".repeat(2048)))
++    }
++
++    @Test
++    fun `the clip address round trips a link with a query`() {
++        val withQuery = "https://www.tiktok.com/@a/video/1?x=1&y=2"
++        assertEquals(AppDeepLink.Clip(withQuery), parseAppDeepLink(clipLinkUrl(withQuery)))
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipMatcherTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipMatcherTest.kt
@@ -7167,7 +7534,7 @@ index 0000000..c45f971
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetchTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetchTest.kt
 new file mode 100644
-index 0000000..651c4a9
+index 0000000..1e3d48a
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipPrefetchTest.kt
 @@ -0,0 +1,38 @@
@@ -7206,7 +7573,7 @@ index 0000000..651c4a9
 +        advanceUntilIdle()
 +        job.join()
 +        assertEquals(12, prefetch.fetched.size)
-+        assertEquals(6, addon.peak)
++        assertEquals(10, addon.peak)
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipQuietlyTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipQuietlyTest.kt
@@ -7243,6 +7610,87 @@ index 0000000..1408040
 +    fun `a cancel is passed on, with and without a time limit`() = runTest {
 +        assertFailsWith<CancellationException> { clipQuietly<Int> { throw CancellationException("stopped") } }
 +        assertFailsWith<CancellationException> { clipQuietly<Int>(1_000L) { throw CancellationException("stopped") } }
++    }
++}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFillTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFillTest.kt
+new file mode 100644
+index 0000000..9745cf0
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFillTest.kt
+@@ -0,0 +1,75 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertTrue
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.test.advanceTimeBy
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++
++/** Everything here is made up: names, ids and subtitle words. */
++@OptIn(ExperimentalCoroutinesApi::class)
++class ClipShowFillTest {
++    private val show = ShowGuess("tt001", "series", "Made Up Show")
++    private val episodes = (1..10).map { ClipEpisode("tt001:1:$it", "tt001:1:$it", "series", 1, it, "Title $it") }
++    private val texts = episodes.associate { it.videoId to ClipTestText.cueTexts(800 + it.episode!!) }
++
++    private fun source(addon: FakeSubtitleAddon, cache: ClipSubtitleCache = MapSubtitleCache()) =
++        EpisodeSubtitleSource({ _, id -> addon.list(id) }, { url -> addon.download(url) }, cache, { addon.clock })
++
++    @Test
++    fun `episodes not in the cache are fetched and the cached ones are left`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        val cache = MapSubtitleCache()
++        val subtitles = source(addon, cache)
++        episodes.take(3).forEach { subtitles.cues(show.metaId, it) }
++        val before = addon.downloaded.size
++        val kept = ClipShowFill({ episodes }, subtitles, { addon.clock }).run(show)
++        assertEquals(7, kept)
++        assertEquals(before + 7, addon.downloaded.size)
++        assertTrue(episodes.all { subtitles.cachedCues(show.metaId, it) != null })
++    }
++
++    @Test
++    fun `a movie is skipped`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        val movie = listOf(ClipEpisode("tt009", "tt009", "movie"))
++        assertEquals(0, ClipShowFill({ movie }, source(addon), { addon.clock }).run(show))
++        assertEquals(0, addon.listCalls)
++    }
++
++    @Test
++    fun `no more than four are asked at the same time`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        addon.listDelayMs = 50
++        assertEquals(10, ClipShowFill({ episodes }, source(addon), { addon.clock }).run(show))
++        assertEquals(4, addon.peak)
++    }
++
++    @Test
++    fun `it stops after three minutes`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        addon.downloadCostMs = 60_000L
++        val kept = ClipShowFill({ episodes }, source(addon), { addon.clock }).run(show)
++        assertEquals(3, kept)
++        assertEquals(3, addon.downloaded.size)
++    }
++
++    @Test
++    fun `cancelling the run stops it`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        addon.listDelayMs = 1_000
++        val job = launch { ClipShowFill({ episodes }, source(addon), { addon.clock }).run(show) }
++        advanceTimeBy(1_500)
++        runCurrent()
++        job.cancel()
++        runCurrent()
++        val seen = addon.listCalls
++        advanceTimeBy(60_000)
++        runCurrent()
++        assertEquals(seen, addon.listCalls)
++        assertTrue(seen < episodes.size, "no new episode was started after the cancel")
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderTest.kt
@@ -8108,10 +8556,10 @@ index 0000000..02af886
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSourceTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSourceTest.kt
 new file mode 100644
-index 0000000..962e2ab
+index 0000000..ad08998
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSourceTest.kt
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,375 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -8267,15 +8715,33 @@ index 0000000..962e2ab
 +    }
 +
 +    @Test
-+    fun `at most six episodes are asked at the same time`() = runTest {
++    fun `at most ten episodes are asked at the same time`() = runTest {
 +        val list = episodes(20)
 +        val addon = addonFor(list, 100)
 +        addon.listDelayMs = 50
 +        val result = source(addon).search("show", list, ClipTestText.unrelatedLines(), deadlineMs = Long.MAX_VALUE)
-+        assertEquals(6, addon.peak)
++        assertEquals(10, addon.peak)
 +        assertEquals(20, result.tried)
 +        assertEquals(20, result.withSubtitles)
 +        assertFalse(result.decisive)
++    }
++
++    @Test
++    fun `a list request that fails is counted, one that lists nothing is not`() = runTest {
++        val list = episodes(4)
++        val addon = addonFor(list, 300)
++        val source = EpisodeSubtitleSource(
++            { _, id -> if (id == "e2") throw IllegalStateException("add-on down") else addon.list(id) },
++            { url -> addon.download(url) },
++            MapSubtitleCache(),
++            { addon.clock },
++        )
++        val result = source.search("show", list, ClipTestText.unrelatedLines(), deadlineMs = Long.MAX_VALUE)
++        assertEquals(4, result.tried)
++        assertEquals(3, result.withSubtitles)
++        assertEquals(1, result.listFailed)
++        addon.links = { emptyList() }
++        assertEquals(0, source(addon).search("show", episodes(3, "x"), ClipTestText.unrelatedLines(), deadlineMs = Long.MAX_VALUE).listFailed)
 +    }
 +
 +    @Test
@@ -8287,7 +8753,7 @@ index 0000000..962e2ab
 +        assertTrue(result.decisive)
 +        assertEquals(3, result.tried, "e1 to e3 landed, nothing after the match is waited for")
 +        assertEquals("e3", result.candidates.first().videoId)
-+        assertTrue(addon.downloaded.size <= 6)
++        assertTrue(addon.downloaded.size <= 10)
 +    }
 +
 +    @Test
@@ -8316,7 +8782,7 @@ index 0000000..962e2ab
 +        assertEquals("e3", result.candidates.first().videoId)
 +        assertEquals(setOf("e1", "e2", "e3"), fetched)
 +        assertEquals(3, addon.downloaded.size, "the three slow files were cancelled before their download")
-+        assertTrue(addon.listCalls <= 8, "no new fetch after the match: ${addon.listCalls}")
++        assertTrue(addon.listCalls <= 12, "no new fetch after the match: ${addon.listCalls}")
 +        assertTrue(currentTime < 5_000L, "the search did not wait for the slow files")
 +    }
 +
@@ -9521,10 +9987,10 @@ index 0000000..e557f67
 +}
 diff --git a/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift b/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift
 new file mode 100644
-index 0000000..284b03f
+index 0000000..6bc50aa
 --- /dev/null
 +++ b/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,262 @@
 +import Foundation
 +import ComposeApp
 +
@@ -9560,6 +10026,8 @@ index 0000000..284b03f
 +    private var fetcher: ClipMediaFetcher?
 +    private var transcriber: ClipTranscriber?
 +    private var afterListening: (() -> Void)?
++    private var framesRunning = false
++    private var afterFrames: (() -> Void)?
 +    private var cookies: [HTTPCookie] = []
 +    private var userAgent = ""
 +
@@ -9660,6 +10128,8 @@ index 0000000..284b03f
 +    /// Reads the words on a few frames first (the file is deleted after listening), then listens.
 +    private func transcribe(_ file: URL, run: Int, listener: ClipNativeListener, cleanUp: @escaping () -> Void) {
 +        afterListening = cleanUp
++        framesRunning = true
++        afterFrames = nil
 +        DispatchQueue.global(qos: .userInitiated).async {
 +            let screenLines = ClipFrameReader.read(file)
 +            DispatchQueue.main.async {
@@ -9667,9 +10137,13 @@ index 0000000..284b03f
 +                if !screenLines.isEmpty {
 +                    listener.onScreenText(text: screenLines.joined(separator: "\n"))
 +                }
-+                self.startListening(file, run: run, listener: listener)
++                self.framesRunning = false
++                let work = self.afterFrames
++                self.afterFrames = nil
++                work?()
 +            }
 +        }
++        startListening(file, run: run, listener: listener)
 +    }
 +
 +    private func startListening(_ file: URL, run: Int, listener: ClipNativeListener) {
@@ -9682,12 +10156,15 @@ index 0000000..284b03f
 +        }, completion: { error in
 +            guard run == self.run else { return }
 +            self.transcriber = nil
-+            self.runAfterListening()
-+            if let error = error {
-+                listener.onFailed(stage: "Listening", message: error)
-+            } else {
-+                listener.onDone()
++            let end = {
++                self.runAfterListening()
++                if let error = error {
++                    listener.onFailed(stage: "Listening", message: error)
++                } else {
++                    listener.onDone()
++                }
 +            }
++            if self.framesRunning { self.afterFrames = end } else { end() }
 +        })
 +    }
 +
@@ -9698,6 +10175,8 @@ index 0000000..284b03f
 +        fetcher = nil
 +        transcriber?.cancel()
 +        transcriber = nil
++        afterFrames = nil
++        framesRunning = false
 +        runAfterListening()
 +    }
 +
@@ -9717,8 +10196,8 @@ index 0000000..284b03f
 +        let date: Date
 +    }
 +
-+    private static let maxBytes = 50 * 1024 * 1024
-+    private static let trimToBytes = 40 * 1024 * 1024
++    private static let maxBytes = 200 * 1024 * 1024
++    private static let trimToBytes = 160 * 1024 * 1024
 +
 +    private let folder: URL
 +    private let lock = NSLock()
@@ -10009,7 +10488,7 @@ index 0000000..a4b1775
 +}
 diff --git a/iosApp/iosApp/ClipFinder/ClipPageReader.swift b/iosApp/iosApp/ClipFinder/ClipPageReader.swift
 new file mode 100644
-index 0000000..aa62f6f
+index 0000000..b099470
 --- /dev/null
 +++ b/iosApp/iosApp/ClipFinder/ClipPageReader.swift
 @@ -0,0 +1,187 @@
@@ -10030,7 +10509,7 @@ index 0000000..aa62f6f
 +/// type, so Kotlin can find the video address in it.
 +/// One reader per link. Call it on the main thread only; it answers on the main thread, once.
 +final class ClipPageReader {
-+    private static let maxPolls = 25
++    private static let maxPolls = 50
 +    private static let script = #"""
 +    (function () {
 +      var out = { url: location.href, title: document.title || '', metas: {}, videos: [], scripts: [], raw: [] };
@@ -10134,7 +10613,7 @@ index 0000000..aa62f6f
 +    }
 +
 +    private func schedulePoll() {
-+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
 +            self?.poll()
 +        }
 +    }
@@ -10155,7 +10634,7 @@ index 0000000..aa62f6f
 +        if let text = text, text.count > 1 {
 +            lastPayload = String(text.dropFirst())
 +            let state = String(text.prefix(1))
-+            if (state == "1" && polls >= 3) || (state == "2" && polls >= 6) {
++            if (state == "1" && polls >= 4) || (state == "2" && polls >= 8) {
 +                finishWithPage()
 +                return
 +            }
@@ -10173,7 +10652,7 @@ index 0000000..aa62f6f
 +            finish(page: nil, error: "The page did not load. Check the connection; the site may also have blocked the request.", cookies: [], userAgent: "")
 +            return
 +        }
-+        note?("Page loaded", "yes, after \(polls) s")
++        note?("Page loaded", "yes, after \(polls / 2) s")
 +        view.evaluateJavaScript("navigator.userAgent") { [weak self] value, _ in
 +            let agent = (value as? String) ?? ""
 +            view.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
@@ -10202,10 +10681,10 @@ index 0000000..aa62f6f
 +}
 diff --git a/iosApp/iosApp/ClipFinder/ClipTranscriber.swift b/iosApp/iosApp/ClipFinder/ClipTranscriber.swift
 new file mode 100644
-index 0000000..7add75c
+index 0000000..3a3de4e
 --- /dev/null
 +++ b/iosApp/iosApp/ClipFinder/ClipTranscriber.swift
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,378 @@
 +import AVFoundation
 +import Foundation
 +import Speech
@@ -10249,6 +10728,11 @@ index 0000000..7add75c
 +    private var fastToken = 0
 +    private var fastFile: URL?
 +    private static let fastTimeout = 150.0
++    private static let fastHeadSeconds = 75.0
++    private static let fastSplitOver = 100.0
++    private var fastFirst = 0
++    private var fastLast = 0
++    private var fastHeard = false
 +
 +    func transcribe(
 +        fileURL: URL,
@@ -10440,19 +10924,24 @@ index 0000000..7add75c
 +    /// iOS 26: one SpeechAnalyzer pass over the whole clip. Any failure, timeout or empty answer
 +    /// falls back to the 30 s SFSpeechRecognizer parts above.
 +    @available(iOS 26.0, *)
-+    private func startFast() {
++    private func startFast(from first: Int = 0) {
 +        fastToken += 1
 +        let token = fastToken
-+        let all = samples
++        let seconds = Double(samples.count) / Double(sampleRate)
++        let head = first == 0 && seconds > ClipTranscriber.fastSplitOver
++        let last = head ? Int(ClipTranscriber.fastHeadSeconds * Double(sampleRate)) : samples.count
++        fastFirst = first
++        fastLast = last
++        let part = samples[first..<last]
 +        let rate = sampleRate
 +        let boost = gain
 +        let file = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-clip-all-" + UUID().uuidString + ".wav")
 +        fastFile = file
-+        note?("Speech", "trying the faster iOS 26 engine")
++        if first == 0 { note?("Speech", "trying the faster iOS 26 engine") }
 +        fastTask = Task { [weak self] in
 +            var words: [Word]?
 +            do {
-+                try ClipAudioReader.wav(all[0..<all.count], sampleRate: rate, gain: boost).write(to: file)
++                try ClipAudioReader.wav(part, sampleRate: rate, gain: boost).write(to: file)
 +                words = await ClipTranscriber.fastWords(file: file)
 +            } catch {
 +                words = nil
@@ -10520,6 +11009,7 @@ index 0000000..7add75c
 +        }
 +    }
 +
++    @available(iOS 26.0, *)
 +    private func fastDone(token: Int, words: [Word]?) {
 +        guard !cancelled, token == fastToken else { return }
 +        fastToken += 1
@@ -10528,17 +11018,26 @@ index 0000000..7add75c
 +        if let file = fastFile { try? FileManager.default.removeItem(at: file) }
 +        fastFile = nil
 +        guard let words = words, !words.isEmpty else {
-+            note?("Speech", "iOS 26 engine gave nothing, using the older one")
++            if fastHeard {
++                partIndex = Int(Double(fastFirst) / Double(sampleRate) / ClipTranscriber.stepSeconds)
++            }
++            note?("Speech", fastHeard ? "iOS 26 engine stopped, the older one hears the rest" : "iOS 26 engine gave nothing, using the older one")
 +            started = Date()
 +            nextPart()
 +            return
 +        }
++        fastHeard = true
 +        note?("Listening", String(format: "iOS 26 engine, %.0f s", Date().timeIntervalSince(started)))
 +        committed = words
-+        partOffset = 0
-+        partLength = Double(samples.count) / Double(sampleRate)
++        partOffset = Double(fastFirst) / Double(sampleRate)
++        partLength = Double(fastLast - fastFirst) / Double(sampleRate)
 +        sendLines()
-+        finish(nil)
++        if fastLast < samples.count {
++            note?("Listening", "iOS 26 engine, rest of the clip")
++            startFast(from: max(0, fastLast - 2 * sampleRate))
++        } else {
++            finish(nil)
++        }
 +    }
 +    #endif
 +
