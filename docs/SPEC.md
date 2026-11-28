@@ -106,6 +106,21 @@ User: Mo, on iPhone, through his own TestFlight build of this fork.
     release name the same release is pinned and tagged; without one, streams with their own English subtitles or a
     file hash are; with neither the list is unchanged and says why. (phone) a list opened from a show page is
     unchanged; one opened from Clip finder has a `Stream order` line in Details that matches what is pinned.
+25. Clip finder opens from inside the app. Checks: (unit) `nuvio://clip` with no link opens the start screen; a
+    pasted text gives its first web link; a link with odd characters survives the trip. (phone) the scissors icon in
+    Library and the row in Settings open a screen where a pasted TikTok link starts a run.
+26. Leaving Nuvio during a run does not lose it. Checks: (unit) a run that failed while away restarts once on
+    return, never while away, never for a failure already seen, never twice for one clip. (phone) share a clip,
+    switch to another app for 30 s, come back: the run finished or restarts by itself once.
+27. Fewer dead ends. Checks: (unit) "Search again" after a failed search keeps the heard lines and never listens
+    again; a page that gives nothing in 20 s gets one second try. (phone) Details shows `Link: second try` when used.
+28. Recent clips. Checks: (unit) a sure answer is kept (20 at most, newest first, one per clip, no clip sound or
+    text); the same link again answers without listening; "Search again from the start" listens again; a weak
+    answer is not kept. (phone) the start screen lists recent clips, a tap plays at the moment, "Clear" empties it.
+29. Less waiting. Checks: (unit) after a sure find the show's other subtitle files are kept (4 at a time, 3 min at
+    most, movies skipped); 10 subtitle files are fetched at a time; failed lists are counted. (phone) a second clip
+    of a show found before shows `Kept for next time` on the first and a shorter `Timings` line on the second;
+    nothing waits on a fixed timer longer than 2 s.
 
 ## Out of scope (v1)
 - Android, iPad layout, desktop.
@@ -114,7 +129,7 @@ User: Mo, on iPhone, through his own TestFlight build of this fork.
 - Any Claude or cloud AI call from the app. Any account login to TikTok, Instagram or YouTube. An API key of
   our own for any site.
 - Saving or re-sharing the clip. Audio is analysed in memory and dropped. (The small memory of show names
-  and poster handles of feature 13 is not a clip.)
+  and poster handles of feature 13 and the list of recent answers of feature 28 are not a clip.)
 - Song or theme recognition (ShazamKit). A "forget what you learned" button.
 
 ## Assumptions and open questions
