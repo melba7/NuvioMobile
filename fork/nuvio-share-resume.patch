@@ -1068,10 +1068,10 @@ index 0000000..28f5136
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
 new file mode 100644
-index 0000000..bff8b27
+index 0000000..19adcfa
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,468 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -1286,7 +1286,8 @@ index 0000000..bff8b27
 +            val early = prefetch?.let { pre -> scope.launch { beside("prefetch", { "${pre.fetched.size} files" }) { pre.run(pageClues) } } }
 +            val warm = mutableSetOf<String>()
 +            var warmUp: Job? = null
-+            var tube = if (isFile) null else startTube(scope, pageClues)
++            val tube = tubeRun(scope)
++            if (!isFile) tube?.early(pageClues)
 +            try {
 +                // The first part heard is enough to start the show search beside listening; it only fills the caches.
 +                val heard = withTimeoutOrNull(LISTEN_TIMEOUT_MS) {
@@ -1327,7 +1328,7 @@ index 0000000..bff8b27
 +                change { it.copy(stage = ClipStage.Listening, lines = lines, clues = clues).withNote("Lines heard", lines.size.toString()) }
 +                note("Text on screen", clues.screenText.joinToString(" | ").ifBlank { "none" }.take(200))
 +                if (lines.sumOf { ClipText.normalize(it.text).size } < MIN_WORDS) return offerShows(clues, ClipMessages.NO_SPEECH)
-+                if (tube == null) tube = startTube(scope, clues)
++                tube?.heard(clues, lines)
 +                search(prefetch, tube, warm)
 +            } finally {
 +                early?.cancel()
@@ -1337,7 +1338,7 @@ index 0000000..bff8b27
 +        }
 +
 +        /** 3. Searching episodes (and checking the YouTube videos), from the clues and lines in the state. */
-+        suspend fun search(prefetch: ClipPrefetch?, tube: Deferred<List<ClipVideo>>?, warm: MutableSet<String>) {
++        suspend fun search(prefetch: ClipPrefetch?, tube: ClipTubeRun?, warm: MutableSet<String>) {
 +            val clues = state.value.clues
 +            val lines = state.value.lines
 +            if (clues.typed.isNotBlank()) note("Show typed", clues.typed)
@@ -1357,7 +1358,7 @@ index 0000000..bff8b27
 +                if (top.candidate.confident) runCatching { memory.remember(clues.author, top.show) }
 +                if (top.candidate.confident) runCatching { history?.add(ClipHistory.entryOf(source, foundPage, top, now())) }
 +                if (tube != null) {
-+                    val videos = verified(tube, lines)
++                    val videos = tubeAnswers(tube)
 +                    change {
 +                        it.copy(youtube = videos, openYouTube = opens(clues, videos, answers)).withNote("Timings", timings.line())
 +                    }
@@ -1369,7 +1370,7 @@ index 0000000..bff8b27
 +                return
 +            }
 +            if (tube != null) change { it.copy(progress = "Checking the YouTube videos") }
-+            val videos = if (tube != null) verified(tube, lines) else state.value.youtube
++            val videos = if (tube != null) tubeAnswers(tube) else state.value.youtube
 +            if (videos.isEmpty() || clues.typed.isNotBlank()) {
 +                change { it.copy(youtube = videos) }
 +                return fail(outcome.failure ?: ClipMessages.NO_MATCH)
@@ -1393,14 +1394,8 @@ index 0000000..bff8b27
 +            }
 +        }
 +
-+        /** Waits for the YouTube search and keeps the videos whose captions hold what was heard. */
-+        private suspend fun verified(tube: Deferred<List<ClipVideo>>, lines: List<ClipLine>): List<ClipVideoAnswer> {
-+            val found = tube.await()
-+            timings.lap("YouTube wait")
-+            val videos = ClipYouTube.verify(found, lines)
-+            if (found.isNotEmpty()) note("YouTube match", ClipYouTube.matchNote(videos, found.count { it.cues.isNotEmpty() }))
-+            return videos
-+        }
++        /** Waits for the last YouTube round and gives the videos whose captions hold what was heard. */
++        private suspend fun tubeAnswers(tube: ClipTubeRun): List<ClipVideoAnswer> = tube.answers().also { timings.lap("YouTube wait") }
 +
 +        /** Opens by itself only on a first run (not after a typed name) and only for a strong match that no confident episode beats. */
 +        private fun opens(clues: ClipClues, videos: List<ClipVideoAnswer>, answers: List<ClipAnswer>): Boolean =
@@ -1429,17 +1424,11 @@ index 0000000..bff8b27
 +        private suspend fun readOtherPage(phone: ClipFinderNative, url: String): String? =
 +            withTimeoutOrNull(PAGE_TIMEOUT_MS) { call { phone.readPage(url, it) } }?.page
 +
-+        /** YouTube is searched and its captions read while the rest goes on; checked against what was heard at the end. */
-+        private fun startTube(scope: CoroutineScope, clues: ClipClues): Deferred<List<ClipVideo>>? {
-+            val tubeFinder = youtube ?: return null
-+            return scope.async {
-+                val started = now()
-+                val found = clipQuietly { withTimeoutOrNull(YOUTUBE_MS) { tubeFinder.collect(clues) { label, value -> note(label, value) } } }
-+                    ?: emptyList<ClipVideo>().also { note("YouTube", "stopped (time limit or an error)") }
-+                timings.beside("YouTube", now() - started, "${found.size} videos")
-+                found
++        /** This run's YouTube work, or null without YouTube. Videos that hold the clip are put in the state as soon as they are known. */
++        private fun tubeRun(scope: CoroutineScope): ClipTubeRun? =
++            youtube?.let { tubeFinder ->
++                ClipTubeRun(tubeFinder, scope, now, timings, { label, value -> note(label, value) }) { videos -> change { it.copy(youtube = videos) } }
 +            }
-+        }
 +
 +        /** Runs [block] and writes its time down as work beside the stages, also when it is stopped. */
 +        private suspend fun beside(stage: String, extra: () -> String, block: suspend () -> Unit) {
@@ -1536,7 +1525,7 @@ index 0000000..bff8b27
 +        const val MAX_TYPED = 80
 +        const val NAME_CHECK_MS = 45_000L
 +        const val MAX_SCREEN_LINES = 40
-+        /** YouTube gets this long from its start (it starts before listening for a link). */
++        /** Each YouTube round gets this long from its start (round 1 starts before listening for a link). */
 +        const val YOUTUBE_MS = 60_000L
 +        const val OPEN_MIN_CONFIDENCE = 0.5
 +        /** Looking for the show to open when the clip cannot be heard. */
@@ -4558,12 +4547,94 @@ index 0000000..f4bc2a9
 +            "$stage ${seconds(ms)}" + if (extra.isBlank()) "" else " ($extra)"
 +    }
 +}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipTubeRun.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipTubeRun.kt
+new file mode 100644
+index 0000000..1ec9949
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipTubeRun.kt
+@@ -0,0 +1,76 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Deferred
++import kotlinx.coroutines.async
++import kotlinx.coroutines.withTimeoutOrNull
++
++/**
++ * The YouTube work of one run. Round 1 searches with the page's words ([early], before listening for a
++ * link); once the clip is heard ([heard]) the videos found are checked against what was heard and shown
++ * at once through [show], then round 2 searches again with the text on screen and what was heard and
++ * its videos are checked too. [answers] waits for the last round. Rounds that run out of time keep what
++ * the earlier round found.
++ */
++internal class ClipTubeRun(
++    private val finder: ClipYouTubeFinder,
++    private val scope: CoroutineScope,
++    private val now: () -> Long,
++    private val timings: ClipTimings,
++    private val note: (label: String, value: String) -> Unit,
++    private val show: (List<ClipVideoAnswer>) -> Unit,
++) {
++    private var first: Deferred<ClipTubeFound>? = null
++    private var checking: Deferred<Unit>? = null
++    private var verified = emptyList<ClipVideoAnswer>()
++
++    /** Starts round 1 with the page's words, while the clip is still being listened to. */
++    fun early(clues: ClipClues) {
++        start(clues)
++    }
++
++    /** The clip is heard: checks round 1 against [lines], then searches again with round 2. Starts round 1 first when [early] was not called (a file). */
++    fun heard(clues: ClipClues, lines: List<ClipLine>) {
++        val one = start(clues)
++        checking = scope.async {
++            var found = one.await()
++            checkVideos(found, lines)
++            val later = ClipYouTube.laterQueries(clues, lines, found.asked)
++            if (later.isNotEmpty()) {
++                found = round(later, found, " 2")
++                checkVideos(found, lines)
++            }
++        }
++    }
++
++    /** Waits for the last round; the videos whose captions hold what was heard (none when [heard] was never called). */
++    suspend fun answers(): List<ClipVideoAnswer> {
++        checking?.await()
++        return verified
++    }
++
++    /** Stops both rounds. */
++    fun cancel() {
++        first?.cancel()
++        checking?.cancel()
++    }
++
++    private fun start(clues: ClipClues): Deferred<ClipTubeFound> =
++        first ?: scope.async { round(ClipYouTube.queries(clues), ClipTubeFound(), "") }.also { first = it }
++
++    /** Keeps the videos of [found] whose captions hold [lines], writes the match note, and shows them when there are any. */
++    private fun checkVideos(found: ClipTubeFound, lines: List<ClipLine>) {
++        verified = ClipYouTube.verify(found.videos, lines)
++        if (found.videos.isNotEmpty()) note("YouTube match", ClipYouTube.matchNote(verified, found.videos.count { it.cues.isNotEmpty() }))
++        if (verified.isNotEmpty()) show(verified)
++    }
++
++    private suspend fun round(queries: List<String>, known: ClipTubeFound, tag: String): ClipTubeFound {
++        val started = now()
++        val got = clipQuietly { withTimeoutOrNull(ClipFinderPipeline.YOUTUBE_MS) { finder.collect(queries, known, tag, note) } }
++        if (got == null) note("YouTube$tag", "stopped (time limit or an error)")
++        val found = got ?: known
++        timings.beside("YouTube$tag", now() - started, "${found.videos.size - known.videos.size} videos")
++        return found
++    }
++}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt
 new file mode 100644
-index 0000000..d07be0b
+index 0000000..686c1c1
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,219 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -4582,6 +4653,8 @@ index 0000000..d07be0b
 +    val channel: String = "",
 +    val seconds: Int = 0,
 +    val cues: List<SubtitleSyncCue> = emptyList(),
++    /** Ids of other YouTube videos its description links to (at most 3). */
++    val links: List<String> = emptyList(),
 +)
 +
 +/** A YouTube video whose captions line up with what was heard: the clip comes from it. */
@@ -4605,6 +4678,9 @@ index 0000000..d07be0b
 +    const val MAX_QUERIES = 3
 +    private const val MAX_QUERY_WORDS = 10
 +    private const val MAX_IDS = 8
++    private const val MAX_LINKS = 3
++    private const val MIN_PHRASE_WORDS = 6
++    private const val MAX_PHRASE_WORDS = 8
 +    private val idPattern = Regex("\"(?:videoId|contentId)\":\"([A-Za-z0-9_-]{11})\"")
 +    private val keyPattern = Regex("\"INNERTUBE_API_KEY\":\\s*\"([A-Za-z0-9_-]+)\"")
 +    private val textPattern = Regex("<text([^>]*)>([\\s\\S]*?)</text>")
@@ -4613,6 +4689,7 @@ index 0000000..d07be0b
 +    private val numbered = Regex("&#(\\d{1,6});")
 +    private val tagPattern = Regex("<[^>]*>")
 +    private val linkOrTag = Regex("(?:https?://|[#@])\\S+")
++    private val linkedId = Regex("(?:youtu\\.be/|youtube\\.com/watch\\?(?:[^\\s&]*&)*v=)([A-Za-z0-9_-]{11})")
 +    private val originalSound = Regex("^\\s*original (?:sound|audio)\\b", RegexOption.IGNORE_CASE)
 +
 +    /**
@@ -4623,8 +4700,7 @@ index 0000000..d07be0b
 +    fun queries(clues: ClipClues): List<String> {
 +        val found = mutableListOf<String>()
 +        fun add(text: String) {
-+            val words = plainWords(text).take(MAX_QUERY_WORDS)
-+            if (words.size >= 2 && words.sumOf { it.length } >= 6) found += words.joinToString(" ")
++            searchWords(text)?.let { found += it }
 +        }
 +        clues.keywords.take(1).forEach { add(it) }
 +        add(clues.caption)
@@ -4636,6 +4712,29 @@ index 0000000..d07be0b
 +        return found.distinctBy { it.lowercase() }.take(MAX_QUERIES)
 +    }
 +
++    /**
++     * Searches to make after listening, at most 3 and none already in [asked] (compared without case):
++     * the text on screen, the hashtags as words in one search, and the first 8 words of the longest heard
++     * line (only when it has 6+ words).
++     */
++    fun laterQueries(clues: ClipClues, lines: List<ClipLine>, asked: List<String>): List<String> {
++        val tags = ClipNames.tags(clues.copy(author = "")).map { ClipNames.core(it) }.filter { it.length >= 5 }.take(MAX_QUERIES)
++        val phrase = lines.map { ClipText.normalize(it.text) }.maxByOrNull { it.size }?.takeIf { it.size >= MIN_PHRASE_WORDS }
++        val wanted = listOf(
++            searchWords(clues.screenText.take(3).joinToString(" ")),
++            tags.takeIf { it.isNotEmpty() }?.joinToString(" "),
++            phrase?.take(MAX_PHRASE_WORDS)?.joinToString(" "),
++        )
++        val done = asked.map { it.lowercase() }.toSet()
++        return wanted.filterNotNull().filter { it.lowercase() !in done }.distinctBy { it.lowercase() }
++    }
++
++    /** The search for [text]: its first 10 plain words, or null when that is too little to search for. */
++    private fun searchWords(text: String): String? {
++        val words = plainWords(text).take(MAX_QUERY_WORDS)
++        return if (words.size >= 2 && words.sumOf { it.length } >= 6) words.joinToString(" ") else null
++    }
++
 +    /** Words with at least one letter; links, hashtags and @names left out. */
 +    private fun plainWords(text: String): List<String> =
 +        text.replace(linkOrTag, " ")
@@ -4643,9 +4742,13 @@ index 0000000..d07be0b
 +            .map { word -> word.trim { !it.isLetterOrDigit() } }
 +            .filter { word -> word.any { it.isLetter() } }
 +
-+    /** The results page, videos only ("EgIQAQ==" is YouTube's own filter value, written double-encoded as YouTube does). */
-+    fun searchUrl(query: String): String =
-+        "https://www.youtube.com/results?search_query=" + query.encodeURLParameter() + "&sp=EgIQAQ%253D%253D"
++    /**
++     * The results page, videos only ("EgIQAQ==" is YouTube's own filter value, written double-encoded as YouTube does);
++     * with [long] also only videos over 20 minutes ("EgQQARgC", a guess about YouTube's filter).
++     */
++    fun searchUrl(query: String, long: Boolean = false): String =
++        "https://www.youtube.com/results?search_query=" + query.encodeURLParameter() +
++            if (long) "&sp=EgQQARgC" else "&sp=EgIQAQ%253D%253D"
 +
 +    fun watchUrl(id: String): String = "https://www.youtube.com/watch?v=$id"
 +
@@ -4668,7 +4771,7 @@ index 0000000..d07be0b
 +    /** The page's own public key for YouTube's internal API, or "". */
 +    fun apiKey(html: String): String = keyPattern.find(html)?.groupValues?.get(1).orEmpty()
 +
-+    /** The video's name, channel and length, and its caption files, from the player answer; null when it is not JSON. */
++    /** The video's name, channel, length and description links, and its caption files, from the player answer; null when it is not JSON. */
 +    fun player(json: String, id: String): Pair<ClipVideo, List<ClipCaptionTrack>>? {
 +        val root = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return null
 +        val details = root["videoDetails"] as? JsonObject
@@ -4677,6 +4780,7 @@ index 0000000..d07be0b
 +            title = details.text("title"),
 +            channel = details.text("author"),
 +            seconds = details.text("lengthSeconds").toIntOrNull() ?: 0,
++            links = linkedId.findAll(details.text("shortDescription")).map { it.groupValues[1] }.filter { it != id }.distinct().take(MAX_LINKS).toList(),
 +        )
 +        val renderer = (root["captions"] as? JsonObject)?.get("playerCaptionsTracklistRenderer") as? JsonObject
 +        val tracks = (renderer?.get("captionTracks") as? JsonArray).orEmpty().mapNotNull { entry ->
@@ -4752,10 +4856,10 @@ index 0000000..d07be0b
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinder.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinder.kt
 new file mode 100644
-index 0000000..31260af
+index 0000000..3c28424
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinder.kt
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,117 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlinx.coroutines.async
@@ -4765,9 +4869,13 @@ index 0000000..31260af
 +/** What a web request gave back: the HTTP status and the text. */
 +data class ClipWebReply(val status: Int, val body: String)
 +
++/** What the rounds of searching so far gave: the videos read, the page key (or ""), and every search asked. */
++data class ClipTubeFound(val videos: List<ClipVideo> = emptyList(), val key: String = "", val asked: List<String> = emptyList())
++
 +/**
-+ * Finds YouTube videos that may hold the clip and reads their captions: up to 3 searches (asked together) with words
-+ * from the clues, then the first 6 videos (the best-ranked of each search in turn), 3 at a time.
++ * Finds YouTube videos that may hold the clip and reads their captions. A round asks its searches together
++ * (the first 2 also for videos over 20 minutes), then reads the best-ranked videos of each search in turn
++ * (long searches first), 4 at a time, at most 8, and then up to 2 videos that short ones link to.
 + * Whether a video really holds the clip is decided afterwards by [ClipYouTube.verify] with what was
 + * heard, so this can run while the clip is still being listened to. Every step is written to the
 + * Details panel. Never throws, except when cancelled.
@@ -4776,46 +4884,68 @@ index 0000000..31260af
 +    private val get: suspend (url: String, headers: Map<String, String>) -> ClipWebReply,
 +    private val post: suspend (url: String, body: String, headers: Map<String, String>) -> ClipWebReply,
 +) {
-+    suspend fun collect(clues: ClipClues, onNote: (label: String, value: String) -> Unit): List<ClipVideo> {
-+        val queries = ClipYouTube.queries(clues)
++    /**
++     * One round for [queries]: returns [known] plus the new videos and the searches asked. A video in
++     * [known] is not read again and its page key is used when it has one. [tag] (" 2") is added to the note labels.
++     */
++    suspend fun collect(
++        queries: List<String>,
++        known: ClipTubeFound = ClipTubeFound(),
++        tag: String = "",
++        onNote: (label: String, value: String) -> Unit,
++    ): ClipTubeFound {
 +        if (queries.isEmpty()) {
-+            onNote("YouTube", "no words to search with")
-+            return emptyList()
++            onNote("YouTube$tag", "no words to search with")
++            return known
 +        }
-+        var key = ""
-+        val searches = mutableListOf<String>()
-+        val ranked = mutableListOf<List<String>>()
-+        // The searches go out together; their answers are read in the order of the queries.
++        val unchanged = known.copy(asked = known.asked + queries)
++        var key = known.key
++        // The searches go out together; the long ones are listed first so that they rank first.
++        val sent = queries.take(LONG_QUERIES).map { it to true } + queries.map { it to false }
 +        val replies = coroutineScope {
-+            queries.map { query -> async { clipQuietly(REQUEST_MS) { get(ClipYouTube.searchUrl(query), PAGE_HEADERS) } } }.awaitAll()
++            sent.map { (query, long) -> async { clipQuietly(REQUEST_MS) { get(ClipYouTube.searchUrl(query, long), PAGE_HEADERS) } } }.awaitAll()
 +        }
-+        for ((query, reply) in queries.zip(replies)) {
++        val ranked = mutableListOf<List<String>>()
++        val counts = mutableMapOf<Pair<String, Boolean>, String>()
++        for ((search, reply) in sent.zip(replies)) {
 +            val ok = reply != null && reply.status in 200..299
 +            val ids = if (reply != null && ok) ClipYouTube.videoIds(reply.body) else emptyList()
 +            if (key.isEmpty() && reply != null && ok) key = ClipYouTube.apiKey(reply.body)
-+            searches += "\"$query\": " + when {
++            counts[search] = when {
 +                reply == null -> "failed"
 +                !ok -> "HTTP ${reply.status}"
 +                else -> ids.size.toString()
 +            }
 +            ranked += ids
 +        }
-+        onNote("YouTube searches", searches.joinToString().take(300))
-+        val ids = (0 until MAX_IDS_PER_SEARCH).flatMap { rank -> ranked.mapNotNull { it.getOrNull(rank) } }.distinct().take(MAX_VIDEOS)
-+        if (ids.isEmpty()) return emptyList()
++        val listed = counts.entries.sortedBy { it.key.second }.joinToString { (search, count) ->
++            "\"${search.first}\"" + (if (search.second) " (long)" else "") + ": $count"
++        }
++        onNote("YouTube searches$tag", listed.take(500))
++        val seen = known.videos.map { it.id }.toSet()
++        val ids = (0 until MAX_IDS_PER_SEARCH).flatMap { rank -> ranked.mapNotNull { it.getOrNull(rank) } }
++            .distinct().filter { it !in seen }.take(MAX_VIDEOS)
++        if (ids.isEmpty()) return unchanged
 +        if (key.isEmpty()) {
 +            key = clipQuietly(REQUEST_MS) { get(ClipYouTube.watchUrl(ids.first()), PAGE_HEADERS) }?.body?.let { ClipYouTube.apiKey(it) }.orEmpty()
 +        }
 +        if (key.isEmpty()) {
-+            onNote("YouTube captions", "the page key was not found, so no captions could be read")
-+            return emptyList()
++            onNote("YouTube captions$tag", "the page key was not found, so no captions could be read")
++            return unchanged
 +        }
-+        val read = ids.chunked(IN_FLIGHT).flatMap { group ->
++        val read = readAll(ids, key)
++        onNote("YouTube captions$tag", read.joinToString { it.second }.take(400))
++        val linked = read.map { it.first }.filter { it.seconds in 1 until LONG_SECONDS }.flatMap { it.links }
++            .distinct().filter { it !in seen && it !in ids }.take(MAX_LINKED)
++        val followed = if (linked.isEmpty()) emptyList() else readAll(linked, key).also { onNote("YouTube links$tag", "${linked.size} followed") }
++        return ClipTubeFound(known.videos + (read + followed).map { it.first }, key, unchanged.asked)
++    }
++
++    /** Reads the videos [ids], 4 at a time; each with a short line for the Details panel. */
++    private suspend fun readAll(ids: List<String>, key: String): List<Pair<ClipVideo, String>> =
++        ids.chunked(IN_FLIGHT).flatMap { group ->
 +            coroutineScope { group.map { id -> async { video(id, key) } }.awaitAll() }
 +        }
-+        onNote("YouTube captions", read.joinToString { it.second }.take(400))
-+        return read.map { it.first }
-+    }
 +
 +    /** One video: its details and caption files (as YouTube's Android app asks), then the English captions. */
 +    private suspend fun video(id: String, key: String): Pair<ClipVideo, String> {
@@ -4830,9 +4960,13 @@ index 0000000..31260af
 +    }
 +
 +    companion object {
-+        const val MAX_VIDEOS = 6
++        const val MAX_VIDEOS = 8
 +        private const val MAX_IDS_PER_SEARCH = 8
-+        private const val IN_FLIGHT = 3
++        private const val IN_FLIGHT = 4
++        /** The first this many searches of a round are also asked for videos over 20 minutes. */
++        private const val LONG_QUERIES = 2
++        private const val MAX_LINKED = 2
++        private const val LONG_SECONDS = 20 * 60
 +        private const val REQUEST_MS = 10_000L
 +        /** "SOCS=CAI" answers YouTube's cookie question the way yt-dlp does, so no consent page comes back. */
 +        private val PAGE_HEADERS = mapOf(
@@ -6434,12 +6568,84 @@ index 0000000..abb39b3
 +        assertEquals(1, fake.cancels)
 +    }
 +}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTubeTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTubeTest.kt
+new file mode 100644
+index 0000000..8a9e55b
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTubeTest.kt
+@@ -0,0 +1,66 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertTrue
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++
++/** The pipeline's YouTube rounds: the search after listening, and the YouTube answer shown early. Uses the helpers of [ClipFinderPipelineWebTest]. */
++@OptIn(ExperimentalCoroutinesApi::class)
++class ClipFinderPipelineTubeTest {
++    private val web = ClipFinderPipelineWebTest()
++
++    @Test
++    fun `a clip whose page words find nothing on YouTube is found by the search with what was heard`() = runTest {
++        val lines = ClipTestText.linesFrom(web.interview, 20..31)
++        val phrase = ClipText.normalize(web.interview[20]).joinToString(" ")
++        val tube = FakeTube(
++            searchBy = mapOf(ClipYouTube.searchUrl(phrase).substringBefore("&sp=") to listOf("FULLvideo01")),
++            players = mapOf("FULLvideo01" to ClipTubeSamples.playerJson("FULLvideo01", "Made Up Interview", 3_600)),
++            captions = mapOf("https://www.youtube.com/api/timedtext?v=FULLvideo01&lang=en" to ClipTubeSamples.captionXml(web.interview)),
++        )
++        val phone = ClipFinderPipelineWebTest.Phone(mapOf(web.link to web.pageJson("Made up interview with a sample guest")), lines)
++        val h = web.Harness(phone, tube = tube, search = { emptyList() })
++        h.run()
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertFalse(h.last.failed)
++        assertEquals(listOf("FULLvideo01"), h.last.youtube.map { it.video.id })
++        assertTrue(h.last.openYouTube)
++        assertTrue(h.note("YouTube searches").endsWith(": 0, \"Made up interview with a sample guest\" (long): 0"), h.note("YouTube searches"))
++        assertTrue("(long): 1" in h.note("YouTube searches 2"), h.note("YouTube searches 2"))
++        assertTrue(h.note("Timings").contains("YouTube 2 ") && "(1 videos) beside" in h.note("Timings"), h.note("Timings"))
++    }
++
++    @Test
++    fun `the YouTube answer is in the state while the episode search is still going`() = runTest {
++        val gate = CompletableDeferred<Unit>()
++        val phone = ClipFinderPipelineWebTest.Phone(
++            mapOf(web.link to web.pageJson("Made Up Show S2E5 the lamp scene")),
++            web.clipLines,
++        )
++        val h = web.Harness(
++            phone,
++            tube = web.tubeWith(web.texts.getValue("tt001:2:5")),
++            search = { query ->
++                gate.await()
++                if (query == "Made Up Show") listOf(web.show) else emptyList()
++            },
++        )
++        val job = launch { h.run() }
++        runCurrent()
++        assertTrue(job.isActive, "the episode search is still waiting")
++        assertEquals(emptyList(), h.last.answers)
++        assertEquals(listOf("FULLvideo01"), h.last.youtube.map { it.video.id })
++        gate.complete(Unit)
++        job.join()
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertEquals("tt001:2:5", h.last.answers.first().candidate.videoId)
++        assertEquals(listOf("FULLvideo01"), h.last.youtube.map { it.video.id })
++        assertFalse(h.last.openYouTube, "a sure episode stays on top")
++    }
++}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineWebTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineWebTest.kt
 new file mode 100644
-index 0000000..2a79f2b
+index 0000000..ee7daff
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineWebTest.kt
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,403 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.EmptyCoroutineContext
@@ -6457,20 +6663,23 @@ index 0000000..2a79f2b
 +import kotlinx.serialization.json.buildJsonObject
 +import kotlinx.serialization.json.put
 +
-+/** The pipeline with YouTube, Instagram's other pages and the work done while listening. Everything is made up. */
++/**
++ * The pipeline with YouTube, Instagram's other pages and the work done while listening. Everything is made up.
++ * Its helpers are internal so that [ClipFinderPipelineTubeTest] uses them.
++ */
 +@OptIn(ExperimentalCoroutinesApi::class)
 +class ClipFinderPipelineWebTest {
-+    private val link = "https://clips.example.test/@sample.user/video/7000000000000000001"
++    internal val link = "https://clips.example.test/@sample.user/video/7000000000000000001"
 +    private val element = "https://v16.example.test/element.mp4"
-+    private val show = ShowGuess("tt001", "series", "Made Up Show")
++    internal val show = ShowGuess("tt001", "series", "Made Up Show")
 +    private val episodes = (1..2).flatMap { season ->
 +        (1..6).map { number -> ClipEpisode("tt001:$season:$number", "tt001:$season:$number", "series", season, number, "Title $season-$number") }
 +    }
-+    private val texts = episodes.associate { it.videoId to ClipTestText.cueTexts(it.season!! * 100 + it.episode!!) }
-+    private val clipLines = ClipTestText.linesFrom(texts.getValue("tt001:2:5"), 20..31)
-+    private val interview = ClipTestText.cueTexts(501)
++    internal val texts = episodes.associate { it.videoId to ClipTestText.cueTexts(it.season!! * 100 + it.episode!!) }
++    internal val clipLines = ClipTestText.linesFrom(texts.getValue("tt001:2:5"), 20..31)
++    internal val interview = ClipTestText.cueTexts(501)
 +
-+    private fun pageJson(caption: String, videos: List<String> = listOf(element)): String = buildJsonObject {
++    internal fun pageJson(caption: String, videos: List<String> = listOf(element)): String = buildJsonObject {
 +        put("url", link)
 +        put("title", "")
 +        put("metas", buildJsonObject {})
@@ -6498,7 +6707,7 @@ index 0000000..2a79f2b
 +     * The phone: reads pages from [pages] (by address), and listens at once, or only on [release] when [hold].
 +     * [firstPart] is heard first, then the next part starts (the "Listening" note), then [lines] come at the end.
 +     */
-+    private class Phone(
++    internal class Phone(
 +        val pages: Map<String, String>,
 +        val lines: List<ClipLine>,
 +        val hold: Boolean = false,
@@ -6561,7 +6770,7 @@ index 0000000..2a79f2b
 +        override fun askModel(prompt: String, listener: ClipModelListener) = listener.onAnswer(null, "not in tests")
 +    }
 +
-+    private inner class Harness(
++    internal inner class Harness(
 +        val phone: Phone,
 +        val tube: FakeTube = FakeTube(),
 +        val webGet: suspend (String, Map<String, String>) -> ClipWebReply = { _, _ -> ClipWebReply(404, "") },
@@ -6589,7 +6798,7 @@ index 0000000..2a79f2b
 +    }
 +
 +    /** YouTube serving one full upload whose captions are [captions]. */
-+    private fun tubeWith(captions: List<String>) = FakeTube(
++    internal fun tubeWith(captions: List<String>) = FakeTube(
 +        searchIds = listOf("FULLvideo01"),
 +        players = mapOf("FULLvideo01" to ClipTubeSamples.playerJson("FULLvideo01", "Made Up Interview", 3_600)),
 +        captions = mapOf("https://www.youtube.com/api/timedtext?v=FULLvideo01&lang=en" to ClipTubeSamples.captionXml(captions)),
@@ -9188,10 +9397,10 @@ index 0000000..f08bdfa
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinderTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinderTest.kt
 new file mode 100644
-index 0000000..52765ad
+index 0000000..fdd52cc
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeFinderTest.kt
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,219 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.test.Test
@@ -9204,11 +9413,13 @@ index 0000000..52765ad
 +
 +/**
 + * A made-up YouTube: answers by address, every request written down. Searches answer [searchIds]
-+ * (with the page key unless [keyOnSearch] is false), players answer [players] by video id, caption
++ * (with the page key unless [keyOnSearch] is false; a search whose address holds a key of [searchBy] answers that
++ * entry's ids instead, such as "sp=EgQQARgC" for the long searches), players answer [players] by video id, caption
 + * files answer [captions] by address.
 + */
 +internal class FakeTube(
 +    val searchIds: List<String> = emptyList(),
++    val searchBy: Map<String, List<String>> = emptyMap(),
 +    val keyOnSearch: Boolean = true,
 +    val searchStatus: Int = 200,
 +    val players: Map<String, String> = emptyMap(),
@@ -9223,7 +9434,13 @@ index 0000000..52765ad
 +        headers += sent
 +        return when {
 +            url.startsWith("https://www.youtube.com/results") ->
-+                ClipWebReply(searchStatus, ClipTubeSamples.searchPage(searchIds, if (keyOnSearch) "samplekey" else ""))
++                ClipWebReply(
++                    searchStatus,
++                    ClipTubeSamples.searchPage(
++                        searchBy.entries.firstOrNull { it.key in url }?.value ?: searchIds,
++                        if (keyOnSearch) "samplekey" else "",
++                    ),
++                )
 +            url.startsWith("https://www.youtube.com/watch") -> ClipWebReply(200, "<html>a watch page without a key</html>")
 +            else -> captions[url]?.let { ClipWebReply(200, it) } ?: ClipWebReply(404, "")
 +        }
@@ -9258,14 +9475,17 @@ index 0000000..52765ad
 +            ),
 +        )
 +        val notes = mutableListOf<Pair<String, String>>()
-+        val videos = tube.finder().collect(clues) { label, value -> notes += label to value }
++        val found = tube.finder().collect(ClipYouTube.queries(clues)) { label, value -> notes += label to value }
++        val videos = found.videos
++        assertEquals("samplekey", found.key)
++        assertEquals(ClipYouTube.queries(clues), found.asked)
 +        assertEquals(listOf("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3"), videos.map { it.id })
 +        assertEquals(2, videos.first().cues.size)
 +        assertEquals("Made Up Interview", videos.first().title)
 +        assertEquals(3_600, videos.first().seconds)
 +        assertEquals(
 +            listOf(
-+                "YouTube searches" to "\"Made up interview with a sample guest\": 3",
++                "YouTube searches" to "\"Made up interview with a sample guest\": 3, \"Made up interview with a sample guest\" (long): 3",
 +                "YouTube captions" to "AAAAAAAAAA1 2 lines (auto), BBBBBBBBBB2 captions need YouTube's token, CCCCCCCCCC3 no English captions",
 +            ),
 +            notes,
@@ -9280,8 +9500,8 @@ index 0000000..52765ad
 +    fun `no words to search with asks nothing`() = runTest {
 +        val tube = FakeTube(searchIds = listOf("AAAAAAAAAA1"))
 +        val notes = mutableListOf<Pair<String, String>>()
-+        val videos = tube.finder().collect(ClipClues(caption = "lol")) { label, value -> notes += label to value }
-+        assertEquals(emptyList(), videos)
++        val found = tube.finder().collect(ClipYouTube.queries(ClipClues(caption = "lol"))) { label, value -> notes += label to value }
++        assertEquals(ClipTubeFound(), found)
 +        assertEquals(listOf("YouTube" to "no words to search with"), notes)
 +        assertEquals(emptyList(), tube.asked)
 +    }
@@ -9290,15 +9510,16 @@ index 0000000..52765ad
 +    fun `without the page key no captions are read, and a refused search is noted`() = runTest {
 +        val tube = FakeTube(searchIds = listOf("AAAAAAAAAA1"), keyOnSearch = false)
 +        val notes = mutableListOf<Pair<String, String>>()
-+        val videos = tube.finder().collect(clues) { label, value -> notes += label to value }
++        val videos = tube.finder().collect(ClipYouTube.queries(clues)) { label, value -> notes += label to value }.videos
 +        assertEquals(emptyList(), videos)
 +        assertEquals(ClipYouTube.watchUrl("AAAAAAAAAA1"), tube.asked.last())
 +        assertEquals("the page key was not found, so no captions could be read", notes.last().second)
 +
 +        val refused = FakeTube(searchIds = listOf("AAAAAAAAAA1"), searchStatus = 429)
 +        val refusedNotes = mutableListOf<Pair<String, String>>()
-+        assertEquals(emptyList(), refused.finder().collect(clues) { label, value -> refusedNotes += label to value })
-+        assertEquals(listOf("YouTube searches" to "\"Made up interview with a sample guest\": HTTP 429"), refusedNotes)
++        assertEquals(emptyList(), refused.finder().collect(ClipYouTube.queries(clues)) { label, value -> refusedNotes += label to value }.videos)
++        val query = "\"Made up interview with a sample guest\""
++        assertEquals(listOf("YouTube searches" to "$query: HTTP 429, $query (long): HTTP 429"), refusedNotes)
 +    }
 +
 +    @Test
@@ -9326,18 +9547,85 @@ index 0000000..52765ad
 +            { url, body, sent -> tube.post(url, body, sent) },
 +        )
 +        val notes = mutableListOf<Pair<String, String>>()
-+        finder.collect(many) { label, value -> notes += label to value }
-+        assertEquals(3, peak)
-+        assertEquals(100L, currentTime, "three searches took the time of one")
-+        assertEquals(queries.joinToString { "\"$it\": 1" }, notes.first { it.first == "YouTube searches" }.second)
++        finder.collect(queries) { label, value -> notes += label to value }
++        assertEquals(5, peak, "three searches and the first two again as long searches")
++        assertEquals(100L, currentTime, "all searches took the time of one")
++        assertEquals(
++            queries.joinToString { "\"$it\": 1" } + ", " + queries.take(2).joinToString { "\"$it\" (long): 1" },
++            notes.first { it.first == "YouTube searches" }.second,
++        )
++    }
++
++    @Test
++    fun `the first two queries are also asked as long searches and their videos are read first`() = runTest {
++        val tube = FakeTube(
++            searchIds = listOf("SHORTcut001", "SHORTcut002"),
++            searchBy = mapOf("sp=EgQQARgC" to listOf("LONGvideo01", "LONGvideo02")),
++        )
++        val found = tube.finder().collect(listOf("made up interview", "sample guest lamps", "third words here")) { _, _ -> }
++        val searches = tube.asked.filter { it.startsWith("https://www.youtube.com/results") }
++        assertEquals(5, searches.size)
++        assertEquals(2, searches.count { it.endsWith("&sp=EgQQARgC") })
++        assertEquals(3, searches.count { it.endsWith("&sp=EgIQAQ%253D%253D") })
++        assertEquals(listOf("LONGvideo01", "SHORTcut001", "LONGvideo02", "SHORTcut002"), found.videos.map { it.id })
++    }
++
++    @Test
++    fun `a second round reads no video twice, asks for no key again and keeps the first round's videos`() = runTest {
++        val players = mapOf(
++            "AAAAAAAAAA1" to ClipTubeSamples.playerJson("AAAAAAAAAA1", "Made Up Interview", 3_600),
++            "BBBBBBBBBB2" to ClipTubeSamples.playerJson("BBBBBBBBBB2", "Short Cut", 60),
++            "CCCCCCCCCC3" to ClipTubeSamples.playerJson("CCCCCCCCCC3", "Another", 900),
++        )
++        val first = FakeTube(searchIds = listOf("AAAAAAAAAA1", "BBBBBBBBBB2"), players = players)
++        val one = first.finder().collect(listOf("made up interview")) { _, _ -> }
++        assertEquals(listOf("AAAAAAAAAA1", "BBBBBBBBBB2"), one.videos.map { it.id })
++
++        val second = FakeTube(searchIds = listOf("BBBBBBBBBB2", "CCCCCCCCCC3"), keyOnSearch = false, players = players)
++        val notes = mutableListOf<Pair<String, String>>()
++        val two = second.finder().collect(listOf("lamp talk words"), one, " 2") { label, value -> notes += label to value }
++        assertEquals(listOf("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3"), two.videos.map { it.id })
++        assertEquals(one.videos, two.videos.take(2))
++        assertEquals(listOf("made up interview", "lamp talk words"), two.asked)
++        assertEquals("samplekey", two.key)
++        assertEquals(emptyList(), second.asked.filter { it.startsWith("https://www.youtube.com/watch") }, "no watch page was asked for a key")
++        assertEquals(listOf(ClipYouTube.playerUrl("samplekey")), second.asked.filter { it.contains("youtubei") })
++        assertEquals(1, second.bodies.size, "only the new video was read")
++        assertEquals(listOf("YouTube searches 2", "YouTube captions 2"), notes.map { it.first })
++
++        val none = FakeTube(searchIds = listOf("AAAAAAAAAA1"), players = players).finder().collect(listOf("again"), two, " 3") { _, _ -> }
++        assertEquals(two.copy(asked = two.asked + "again"), none, "nothing new: the same videos, the search remembered")
++    }
++
++    @Test
++    fun `a short video's linked videos are read, a long video's links are not followed`() = runTest {
++        val description = "Full show youtu.be/LINKEDvid01 and https://www.youtube.com/watch?v=LINKEDvid02 and youtu.be/LINKEDvid03"
++        val linked = listOf("LINKEDvid01", "LINKEDvid02", "LINKEDvid03").associateWith { ClipTubeSamples.playerJson(it, "Linked", 3_600) }
++        val shortTube = FakeTube(
++            searchIds = listOf("SHORTvid001"),
++            players = linked + ("SHORTvid001" to ClipTubeSamples.playerJson("SHORTvid001", "Short Cut", 600, description = description)),
++        )
++        val notes = mutableListOf<Pair<String, String>>()
++        val found = shortTube.finder().collect(listOf("made up interview")) { label, value -> notes += label to value }
++        assertEquals(listOf("SHORTvid001", "LINKEDvid01", "LINKEDvid02"), found.videos.map { it.id })
++        assertEquals("2 followed", notes.first { it.first == "YouTube links" }.second)
++
++        val longTube = FakeTube(
++            searchIds = listOf("LONGvideo01"),
++            players = linked + ("LONGvideo01" to ClipTubeSamples.playerJson("LONGvideo01", "Full Show", 3_600, description = description)),
++        )
++        val longNotes = mutableListOf<Pair<String, String>>()
++        val full = longTube.finder().collect(listOf("made up interview")) { label, value -> longNotes += label to value }
++        assertEquals(listOf("LONGvideo01"), full.videos.map { it.id })
++        assertTrue(longNotes.none { it.first == "YouTube links" })
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt
 new file mode 100644
-index 0000000..02af886
+index 0000000..45dada2
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,222 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -9363,7 +9651,15 @@ index 0000000..02af886
 +    fun captionUrl(id: String, locked: Boolean = false): String =
 +        "https://www.youtube.com/api/timedtext?v=$id&lang=en" + (if (locked) "&exp=xpe" else "") + "&fmt=srv3"
 +
-+    fun playerJson(id: String, title: String, seconds: Int, auto: Boolean = true, locked: Boolean = false, language: String = "en"): String =
++    fun playerJson(
++        id: String,
++        title: String,
++        seconds: Int,
++        auto: Boolean = true,
++        locked: Boolean = false,
++        language: String = "en",
++        description: String = "",
++    ): String =
 +        buildJsonObject {
 +            put(
 +                "videoDetails",
@@ -9372,6 +9668,7 @@ index 0000000..02af886
 +                    put("title", title)
 +                    put("author", "Sample Channel")
 +                    put("lengthSeconds", seconds.toString())
++                    if (description.isNotEmpty()) put("shortDescription", description)
 +                },
 +            )
 +            put(
@@ -9475,6 +9772,39 @@ index 0000000..02af886
 +        assertEquals(listOf("madeupinterview"), ClipYouTube.queries(ClipClues(caption = "#madeupinterview #fyp")))
 +        assertEquals(emptyList(), ClipYouTube.queries(ClipClues(caption = "lol", sound = "original sound - sample.user")))
 +        assertEquals(listOf("Lamp Song Some Band"), ClipYouTube.queries(ClipClues(sound = "Lamp Song - Some Band")))
++    }
++
++    @Test
++    fun `later searches come from the screen text, the hashtags and a heard phrase, none twice`() {
++        val clues = ClipClues(
++            caption = "The best part of Made Up Interview #madeupinterview #samplechat #fyp",
++            author = "sample.user",
++            screenText = listOf("SAMPLE GUEST", "ep", "4", "not used"),
++        )
++        val phrase = ClipLine("bako ritu nesa dako zibo lamu pera tola kemi", 0, 3_000)
++        val lines = listOf(ClipLine("only five words in here", 0, 1_000), phrase)
++        val all = listOf("SAMPLE GUEST ep", "madeupinterview samplechat", "bako ritu nesa dako zibo lamu pera tola")
++        assertEquals(all, ClipYouTube.laterQueries(clues, lines, emptyList()))
++        assertEquals(all.drop(1), ClipYouTube.laterQueries(clues, lines, listOf("sample guest EP")))
++        assertEquals(all.take(2), ClipYouTube.laterQueries(clues, lines.take(1), emptyList()), "no phrase from a line of fewer than 6 words")
++        assertEquals(emptyList(), ClipYouTube.laterQueries(ClipClues(caption = "lol"), lines.take(1), emptyList()))
++    }
++
++    @Test
++    fun `the long search is the same address with the filter for videos over 20 minutes`() {
++        assertEquals(
++            "https://www.youtube.com/results?search_query=made%20up%20show&sp=EgQQARgC",
++            ClipYouTube.searchUrl("made up show", long = true),
++        )
++    }
++
++    @Test
++    fun `the description's YouTube links are kept, not the video's own, at most 3`() {
++        val description = "Full show https://youtu.be/AAAAAAAAAA1?t=5 and https://www.youtube.com/watch?feature=share&v=BBBBBBBBBB2 " +
++            "and https://m.youtube.com/watch?v=CCCCCCCCCC3 again youtu.be/AAAAAAAAAA1 own: youtu.be/FULLvideo01 and youtu.be/DDDDDDDDDD4"
++        val json = ClipTubeSamples.playerJson("FULLvideo01", "Made Up Interview", 600, description = description)
++        assertEquals(listOf("AAAAAAAAAA1", "BBBBBBBBBB2", "CCCCCCCCCC3"), ClipYouTube.player(json, "FULLvideo01")!!.first.links)
++        assertEquals(emptyList(), ClipYouTube.player(ClipTubeSamples.playerJson("FULLvideo01", "x", 600, description = "no links https://example.test/a"), "FULLvideo01")!!.first.links)
 +    }
 +
 +    @Test

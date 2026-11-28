@@ -1,5 +1,6 @@
 Done: 7 (1 to 6, 7a) | Last cleanup: none | 7c to 7g are merged to `cmp-rewrite` and on TestFlight, not yet ticked (phone checks never reported line by line).
 Milestone 9 (smoother run, a way in from the app, recent clips, less waiting) was built and merged to `cmp-rewrite` on 2026-11-28 (Fork check green, Fable review done); not ticked until Mo's phone check. Next: 7b, then 8.
+Milestone 10 (the full YouTube video for a podcast or interview clip) was built on 2026-11-28 (Fork check green on the first run, pull request #9); not ticked until Mo's phone check.
 The long implementation notes of earlier milestones moved to docs/plan-notes/ (12k lines; open only when needed).
 
 Waiting on Mo: 1 movie clip with its name and rough time.
@@ -222,6 +223,16 @@ for milestone 4 or after a check fails twice.
     pasted link runs; leaving Nuvio for 30 s mid-run does not lose the run; the same clip shared twice answers
     at once and is listed under Recent clips; a second clip of the same show is faster (`Kept for next time` on
     the first, a shorter `Timings` line on the second); a clip over 100 s on iOS 26 shows two `Listening` lines.
+
+- [ ] **10. Better YouTube finding** (Mo 2026-11-28: a podcast clip should bring up the full video at that part; one pull request, one Mac build; plan: docs/CLIPFINDER-YOUTUBE.md)
+  - [ ] 10a. Search YouTube again after listening (text on screen, hashtags as words, a heard phrase)
+  - [ ] 10b. The full video first (a second search for videos over 20 minutes, 8 videos a round, links in descriptions)
+  - [ ] 10c. The YouTube answer is shown when it is known, not after the episode search
+  - Built 2026-11-28 (Sonnet built, Fable planned and reviewed). Kotlin only. The model search words and
+    opening a long video at once are parked under Later in docs/CLIPFINDER-YOUTUBE.md.
+  - Tick after Mo's phone check: the divorce lawyer podcast clip shows the full video under "On YouTube" and a
+    tap opens it at that part. If not, Details tells where: `YouTube searches` (the `(long)` counts),
+    `YouTube searches 2`, `YouTube captions`, `YouTube links`, `YouTube match`.
 
 - [ ] **8. Arabic** (after v1 ships; Mo wants it). Speech locale picked from the show's
   language or a setting; Arabic subtitles from OpenSubtitles; Arabic text normalising

@@ -121,6 +121,12 @@ User: Mo, on iPhone, through his own TestFlight build of this fork.
     most, movies skipped); 10 subtitle files are fetched at a time; failed lists are counted. (phone) a second clip
     of a show found before shows `Kept for next time` on the first and a shorter `Timings` line on the second;
     nothing waits on a fixed timer longer than 2 s.
+30. A clip of a long YouTube video (a podcast, an interview) brings up the full video at that part. Checks:
+    (unit) YouTube is searched again after listening with the text on screen, the hashtags as words and a heard
+    phrase, and nothing is asked twice; the first two searches of a round are also asked for videos over 20
+    minutes and those are read first; a short video's linked full video is read; a video is never read twice;
+    the YouTube card is in the state before the episode search is done. (phone) the divorce lawyer podcast clip
+    shows the full video under "On YouTube" and a tap opens it at that part; Details lists `YouTube searches 2`.
 
 ## Out of scope (v1)
 - Android, iPad layout, desktop.
