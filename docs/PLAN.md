@@ -1,5 +1,5 @@
 Done: 7 (1 to 6, 7a) | Last cleanup: none | 7c to 7g are merged to `cmp-rewrite` and on TestFlight, not yet ticked (phone checks never reported line by line).
-Mo, 2026-11-27: Clip finder "works okay but a little finicky". Next: milestone 9 (smoother run + a way in from the app), plan in docs/CLIPFINDER-SMOOTH.md. Then 7b, then 8.
+Milestone 9 (smoother run, a way in from the app, recent clips, less waiting) was built and merged to `cmp-rewrite` on 2026-11-28 (Fork check green, Fable review done); not ticked until Mo's phone check. Next: 7b, then 8.
 The long implementation notes of earlier milestones moved to docs/plan-notes/ (12k lines; open only when needed).
 
 Waiting on Mo: 1 movie clip with its name and rough time.
@@ -217,7 +217,11 @@ for milestone 4 or after a check fails twice.
   - [ ] 9c. Fewer dead ends (search-only retry, second try for the page, restart after the background)
   - [ ] 9d. Recent clips; the same clip twice answers at once
   - [ ] 9e. Faster (Mo: "don't love the delay"): fill the show after a find, 10 fetches at a time, frames beside listening, shorter page floor, iOS 26 in two passes
-  - Build order: 9a, 9e, 9c, 9b, 9d.
+  - Built 2026-11-28 in the order 9a, 9e, 9c, 9b, 9d; Fork check green; merged in one pull request (#8).
+  - Tick after Mo's phone check: the scissors icon in Library and the row in Settings open Clip finder and a
+    pasted link runs; leaving Nuvio for 30 s mid-run does not lose the run; the same clip shared twice answers
+    at once and is listed under Recent clips; a second clip of the same show is faster (`Kept for next time` on
+    the first, a shorter `Timings` line on the second); a clip over 100 s on iOS 26 shows two `Listening` lines.
 
 - [ ] **8. Arabic** (after v1 ships; Mo wants it). Speech locale picked from the show's
   language or a setting; Arabic subtitles from OpenSubtitles; Arabic text normalising
@@ -236,7 +240,12 @@ for milestone 4 or after a check fails twice.
 - More popular titles (second catalog page, more catalogs); the poster's display name as a clue; the sound
   title as a search phrase when it is not "original sound".
 - The new iOS 26 SpeechAnalyzer for listening; more or smarter frame times for the text on screen.
-- A list of past clips. Android. Other languages. Mirrored caption reading.
+- Android. Other languages. Mirrored caption reading.
+- From 9 (2026-11-28): a clip opened from Recent clips plays at its stored time with no per-stream line-up (no
+  lines are kept; keep 12 anchor lines per entry if the time is often off); an Instagram clip found before still
+  starts one embed request that is then dropped; a notification when a run ends in the background; jump straight
+  to the streams when the answer is sure; pick a video from Photos on the start screen; more speed once a
+  `Timings` line from the phone shows where the time goes.
 - Fold the three older patches and this one into fewer, smaller patches.
 - From 7c-7d (each comes back when the named Details line shows the need): stop listening early once a match is
   confident (`listen` over half of `total`); a sliding window of 6 subtitle files instead of batches (`subtitles`
