@@ -233,6 +233,10 @@ for milestone 4 or after a check fails twice.
   - Tick after Mo's phone check: the divorce lawyer podcast clip shows the full video under "On YouTube" and a
     tap opens it at that part. If not, Details tells where: `YouTube searches` (the `(long)` counts),
     `YouTube searches 2`, `YouTube captions`, `YouTube links`, `YouTube match`.
+  - Bug 2026-11-28 (Mo: "It's not skipping to the right part of the YouTube video"): two causes found in the code.
+    A passage said twice (an opening teaser) started the span at the teaser; YouTube opened 15 s early. Fixed:
+    the later place wins, YouTube opens 3 s early, and `YouTube match` in Details now says where ("at 2:05 to
+    3:10"). Mo's clip could not be read here, so his phone check decides: SPEC 31.
 
 - [ ] **8. Arabic** (after v1 ships; Mo wants it). Speech locale picked from the show's
   language or a setting; Arabic subtitles from OpenSubtitles; Arabic text normalising
