@@ -17,3 +17,5 @@
 - 2026-11-28: a stored answer keyed by the page's final address would have shown clip A for clip B when both ended on a login wall. Before using an address as a key, ask what it is when the site blocks the request.
 - 2026-11-28: two builders in one work tree at once worked because each was given the other's file list and one shared line; the first full compile came only after 3 phases, push after each phase instead.
 - 2026-11-28: after a pull request is merged with a merge commit, the old branch is an ancestor of `cmp-rewrite`: reset the local branch to `origin/cmp-rewrite` and push normally. No force push is needed (and one was refused).
+- 2026-11-28: a podcast says its best lines twice (the opening teaser, then the real place). The matcher's "every scene is part of a compilation" rule then started the span at the teaser. When a rule joins several places, ask what happens when two of them hold the same words.
+- 2026-11-28: the 15 s lead-in was made for episodes (releases differ) and was reused for YouTube, where the captions are the video's own; SPEC 17 said "within 10 s". Check a shared constant against every caller's own pass/fail line.

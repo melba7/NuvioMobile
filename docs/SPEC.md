@@ -127,6 +127,10 @@ User: Mo, on iPhone, through his own TestFlight build of this fork.
     minutes and those are read first; a short video's linked full video is read; a video is never read twice;
     the YouTube card is in the state before the episode search is done. (phone) the divorce lawyer podcast clip
     shows the full video under "On YouTube" and a tap opens it at that part; Details lists `YouTube searches 2`.
+31. The video opens at the real place. Checks: (unit) a passage that the video also says in an opening teaser
+    starts at the later, real place; a short echo after the scene does not move its end; a YouTube video opens
+    3 s before the moment, an episode 15 s. (phone) a podcast clip opens within 10 s of its moment, and the
+    card's "at ... to ..." times are that part of the video.
 
 ## Out of scope (v1)
 - Android, iPad layout, desktop.

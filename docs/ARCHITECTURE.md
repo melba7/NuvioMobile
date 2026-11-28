@@ -106,6 +106,10 @@ Kotlin Multiplatform + Compose (shared app code), Swift (iOS shell and extension
   read too. The YouTube card shows as soon as a video matches; opening by itself still waits for the episode
   search | short re-cuts filled the 6 videos checked and the full video was never read. Every guess about
   YouTube is listed in docs/CLIPFINDER-YOUTUBE.md and unproven until the phone's Details notes show it.
+- 2026-11-28 | A passage a video says twice (a podcast's opening teaser and the real place) is one place: the
+  matcher keeps the later one, unless the earlier one has more than twice its phrases (`withoutRepeats`). A
+  YouTube video opens 3 s before the moment (`CLIP_VIDEO_LEAD_IN_MS`), an episode still 15 s | Mo: YouTube did
+  not skip to the right part. Found by reading the code; his clip could not be read from the workspace.
 
 ## Known problems
 - Mac test 2026-11-15 (3 real clips): one Speech request on a long file returns only the last

@@ -927,7 +927,7 @@ index 0000000..57324ba
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderParts.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderParts.kt
 new file mode 100644
-index 0000000..28f5136
+index 0000000..68349ae
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderParts.kt
 @@ -0,0 +1,135 @@
@@ -970,7 +970,7 @@ index 0000000..28f5136
 +    NuvioSurfaceCard {
 +        NuvioSectionLabel("On YouTube (tap to open the YouTube app)")
 +        videos.forEach { video ->
-+            val startMs = clipStartMs(video.candidate, afterClip)
++            val startMs = clipStartMs(video.candidate, afterClip, CLIP_VIDEO_LEAD_IN_MS)
 +            Column(
 +                modifier = Modifier
 +                    .fillMaxWidth()
@@ -1542,7 +1542,7 @@ index 0000000..19adcfa
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
 new file mode 100644
-index 0000000..77dc730
+index 0000000..07b2c44
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
 @@ -0,0 +1,119 @@
@@ -1633,7 +1633,7 @@ index 0000000..77dc730
 +        val first = state.youtube.firstOrNull()
 +        if (state.openYouTube && first != null) {
 +            ClipFinderSession.youTubeOpened()
-+            openVideo(first, clipStartMs(first.candidate, afterClip))
++            openVideo(first, clipStartMs(first.candidate, afterClip, CLIP_VIDEO_LEAD_IN_MS))
 +        }
 +    }
 +
@@ -1989,10 +1989,10 @@ index 0000000..0e5173d
 +    ClipWebReply(200, httpPostJsonWithHeaders(url, body, headers))
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderState.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderState.kt
 new file mode 100644
-index 0000000..ea9ba89
+index 0000000..3c3428b
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderState.kt
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,147 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -2064,6 +2064,12 @@ index 0000000..ea9ba89
 + */
 +internal const val CLIP_LEAD_IN_MS = 15_000L
 +
++/**
++ * A YouTube video starts this long before the matched moment. Its captions are its own, so their times are exact
++ * and no release differs: 3 s is enough for a first line that was not heard (SPEC 17: within 10 s of the moment).
++ */
++internal const val CLIP_VIDEO_LEAD_IN_MS = 3_000L
++
 +internal object ClipMessages {
 +    const val NO_BRIDGE = "Clip finder only works in the iPhone app."
 +    const val PAGE_TIMEOUT = "Reading the link took longer than 45 s."
@@ -2090,9 +2096,9 @@ index 0000000..ea9ba89
 +    (state.noClip && state.failed) ||
 +        (state.lines.isNotEmpty() && (state.stage == ClipStage.Searching || state.stage == ClipStage.Done))
 +
-+/** Where playback starts: 15 s before the matched moment, or right after it. */
-+internal fun clipStartMs(candidate: ClipCandidate, afterClip: Boolean): Long =
-+    if (afterClip) candidate.endMs else maxOf(0L, candidate.startMs - CLIP_LEAD_IN_MS)
++/** Where playback starts: [leadInMs] (15 s for an episode) before the matched moment, or right after it. */
++internal fun clipStartMs(candidate: ClipCandidate, afterClip: Boolean, leadInMs: Long = CLIP_LEAD_IN_MS): Long =
++    if (afterClip) candidate.endMs else maxOf(0L, candidate.startMs - leadInMs)
 +
 +/** "4:07" or "1:02:09". */
 +internal fun clipClock(ms: Long): String {
@@ -2462,10 +2468,10 @@ index 0000000..e4d20d7
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipMatcher.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipMatcher.kt
 new file mode 100644
-index 0000000..45ac516
+index 0000000..c4a9f05
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipMatcher.kt
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,218 @@
 +package com.nuvio.app.features.clipfinder
 +
 +object ClipMatcher {
@@ -2509,6 +2515,9 @@ index 0000000..45ac516
 +     * from a different cue within 45 s, and the pieces at either end need 3+ hits of their own or
 +     * a neighbour, so a short stray line cannot move the start. A match with no ordinary scene,
 +     * resting on the chain alone, must also cover 40% of the clip to be confident.
++     *
++     * A passage the video says twice (the teaser that opens a podcast) is one place, not two scenes
++     * of a compilation: see [withoutRepeats].
 +     */
 +    fun match(
 +        lines: List<ClipLine>,
@@ -2560,7 +2569,7 @@ index 0000000..45ac516
 +        val clusters = groupByTime(kept)
 +        val main = clusters.maxByOrNull { hits(it) } // first (earliest) on a tie
 +        val scenes = clusters.filter { isScene(it) }
-+        val substantial = scenes + listOfNotNull(chain)
++        val substantial = withoutRepeats(scenes + listOfNotNull(chain))
 +        val spanned = (substantial.ifEmpty { listOfNotNull(main) }).flatten()
 +        return Scored(
 +            ClipCandidate(
@@ -2576,6 +2585,31 @@ index 0000000..45ac516
 +            mainHits = maxOf(main?.let { hits(it) } ?: 0, chain?.let { hits(it) } ?: 0),
 +            chainOnly = scenes.isEmpty() && chain != null,
 +        )
++    }
++
++    /**
++     * Scenes and the chain without repeats. Two pieces that share no hit but mostly the same phrases
++     * (half of the smaller one's) are the same passage said twice, such as a podcast's opening teaser
++     * and the real place. The later one stays, unless the earlier one has more than twice its phrases:
++     * then the later one is only an echo. Without this the span would start at the teaser.
++     */
++    private fun withoutRepeats(pieces: List<List<Occurrence>>): List<List<Occurrence>> {
++        fun keys(piece: List<Occurrence>) = piece.map { it.key }.toSet()
++        val kept = mutableListOf<List<Occurrence>>()
++        for (piece in pieces.sortedByDescending { it.first().startMs }) {
++            val own = keys(piece)
++            val rivals = kept.filter { other ->
++                val theirs = keys(other)
++                other.none { it in piece } && own.count { it in theirs } * 2 >= minOf(own.size, theirs.size)
++            }
++            if (rivals.isEmpty()) {
++                kept += piece
++            } else if (rivals.all { own.size > 2 * keys(it).size }) {
++                kept.removeAll(rivals)
++                kept += piece
++            }
++        }
++        return kept
 +    }
 +
 +    /** Splits time-sorted hits into runs where each hit starts within the gap of the run's latest end. */
@@ -4631,10 +4665,10 @@ index 0000000..1ec9949
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt
 new file mode 100644
-index 0000000..686c1c1
+index 0000000..bd07504
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipYouTube.kt
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,222 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -4844,12 +4878,15 @@ index 0000000..686c1c1
 +        ).take(3)
 +    }
 +
-+    /** For Details: "Made Up Interview: 41 phrases", or "none of 5 videos". */
++    /** For Details: "Made Up Interview: 41 phrases at 2:05 to 3:10" (where in the video they were found), or "none of 5 videos". */
 +    fun matchNote(answers: List<ClipVideoAnswer>, checked: Int): String =
 +        if (answers.isEmpty()) {
 +            "none of $checked videos with captions"
 +        } else {
-+            answers.joinToString { "${it.video.title.ifBlank { it.video.id }.take(60)}: ${it.candidate.hits} phrases" }
++            answers.joinToString {
++                "${it.video.title.ifBlank { it.video.id }.take(60)}: ${it.candidate.hits} phrases at " +
++                    "${clipClock(it.candidate.startMs)} to ${clipClock(it.candidate.endMs)}"
++            }
 +        }
 +
 +    private fun JsonObject?.text(key: String): String = (this?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -7073,10 +7110,10 @@ index 0000000..f7745ef
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderStateTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderStateTest.kt
 new file mode 100644
-index 0000000..c0637d2
+index 0000000..8980533
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderStateTest.kt
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,89 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.test.Test
@@ -7101,6 +7138,9 @@ index 0000000..c0637d2
 +        assertEquals(235_000L, clipStartMs(found, afterClip = false))
 +        assertEquals(400_000L, clipStartMs(found, afterClip = true))
 +        assertEquals(0L, clipStartMs(candidate(4_000, 20_000), afterClip = false))
++        // A YouTube video's captions are its own: it opens 3 s before the moment, not 15 s.
++        assertEquals(247_000L, clipStartMs(found, afterClip = false, leadInMs = CLIP_VIDEO_LEAD_IN_MS))
++        assertEquals(400_000L, clipStartMs(found, afterClip = true, leadInMs = CLIP_VIDEO_LEAD_IN_MS))
 +    }
 +
 +    @Test
@@ -7536,10 +7576,10 @@ index 0000000..da20548
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipMatcherTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipMatcherTest.kt
 new file mode 100644
-index 0000000..990fb25
+index 0000000..cb2e947
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipMatcherTest.kt
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,447 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.player.SubtitleSyncCue
@@ -7757,6 +7797,32 @@ index 0000000..990fb25
 +        assertTrue(best.confident)
 +        assertNear(repeated.cues[225].startTimeMs, best.startMs)
 +        assertNear(repeated.cues[245].endTimeMs, best.endMs)
++    }
++
++    @Test
++    fun `a passage shown first as a teaser opens at the real place, not at the teaser`() {
++        // The clip scene is at 15:00 (cues 225 to 245). Cues 5 to 12 (0:20) say eight of its lines first, as a podcast's opening does.
++        val teased = withCues(ep1, *(0..7).map { (5 + it) to ep1.cues[230 + it] }.toTypedArray())
++        val best = ClipMatcher.match(linesFrom(ep1, 225..245), listOf(teased, ep2, ep3)).first()
++        assertEquals("tt1:1:1", best.videoId)
++        assertTrue(best.confident)
++        assertNear(teased.cues[225].startTimeMs, best.startMs)
++        assertNear(teased.cues[245].endTimeMs, best.endMs)
++    }
++
++    @Test
++    fun `of a passage said twice in full the later one is the place, and a short echo after it changes nothing`() {
++        // The whole scene (cues 225 to 245) is also said at 0:20 (cues 5 to 25).
++        val twice = withCues(ep1, *(0..20).map { (5 + it) to ep1.cues[225 + it] }.toTypedArray())
++        val later = ClipMatcher.match(linesFrom(ep1, 225..245), listOf(twice, ep2, ep3)).first()
++        assertTrue(later.confident)
++        assertNear(twice.cues[225].startTimeMs, later.startMs)
++        // Three of its lines are said again at 25:20 (cues 380 to 382): the scene stays the place and its end stays.
++        val echoed = withCues(ep1, *(0..2).map { (380 + it) to ep1.cues[230 + it] }.toTypedArray())
++        val best = ClipMatcher.match(linesFrom(ep1, 225..245), listOf(echoed, ep2, ep3)).first()
++        assertTrue(best.confident)
++        assertNear(echoed.cues[225].startTimeMs, best.startMs)
++        assertNear(echoed.cues[245].endTimeMs, best.endMs)
 +    }
 +
 +    @Test
@@ -9622,7 +9688,7 @@ index 0000000..fdd52cc
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt
 new file mode 100644
-index 0000000..45dada2
+index 0000000..03eac9f
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipYouTubeTest.kt
 @@ -0,0 +1,222 @@
@@ -9845,7 +9911,7 @@ index 0000000..45dada2
 +            clipVideoTitle(ClipVideoAnswer(ClipVideo("FULLvideo01", "Made Up Interview", "Sample Channel"), candidate)),
 +        )
 +        assertEquals("YouTube video", clipVideoTitle(ClipVideoAnswer(ClipVideo("FULLvideo01"), candidate)))
-+        assertEquals("Made Up Interview: 40 phrases", ClipYouTube.matchNote(listOf(ClipVideoAnswer(ClipVideo("FULLvideo01", "Made Up Interview"), candidate)), 3))
++        assertEquals("Made Up Interview: 40 phrases at 2:05 to 3:10", ClipYouTube.matchNote(listOf(ClipVideoAnswer(ClipVideo("FULLvideo01", "Made Up Interview"), candidate)), 3))
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSourceTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/EpisodeSubtitleSourceTest.kt
