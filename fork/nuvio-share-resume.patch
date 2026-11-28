@@ -314,6 +314,61 @@ index 0000000..eb82d50
 +        return pairs.filter { abs(offset(it) - middle) <= AGREE_MS }
 +    }
 +}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipAway.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipAway.kt
+new file mode 100644
+index 0000000..a3b55fa
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipAway.kt
+@@ -0,0 +1,49 @@
++package com.nuvio.app.features.clipfinder
++
++/**
++ * Tracks when Nuvio went to the background, to restart a search that failed because of it (iOS stops the
++ * network work of an app that is not on screen). A failure that arrived while away, or arrives in the 5 s
++ * after coming back, restarts once per source when the absence was 5 s or more; a failure already on screen
++ * before leaving does not. Pure: the caller passes the clock.
++ */
++class ClipAway {
++    private var leftAt: Long? = null
++    private var lastAwayMs = 0L
++    private var windowStart: Long? = null
++    private val restarted = mutableSetOf<String>()
++
++    /** [failedSource]: the clip whose failure is already on screen when leaving; that failure is not the background's doing. */
++    fun left(nowMs: Long, failedSource: String? = null) {
++        if (leftAt == null) leftAt = nowMs
++        windowStart = null
++        if (failedSource != null) restarted += failedSource
++    }
++
++    /** How long it was away in ms; 0 when it never left. An absence of 5 s or more opens a 5 s window. */
++    fun cameBack(nowMs: Long): Long {
++        val since = leftAt ?: return 0L
++        leftAt = null
++        lastAwayMs = maxOf(0L, nowMs - since)
++        windowStart = if (lastAwayMs >= MIN_AWAY_MS) nowMs else null
++        return lastAwayMs
++    }
++
++    /** How long it is away now, or was away the last time, in ms. */
++    fun awayFor(nowMs: Long): Long = leftAt?.let { maxOf(0L, nowMs - it) } ?: lastAwayMs
++
++    /** True once per source: [state] is failed and Nuvio is back, inside the window after a long absence. */
++    fun shouldRestart(state: ClipFinderState, nowMs: Long): Boolean {
++        if (!state.failed || state.source in restarted) return false
++        // Still away: a new run would fail the same way. The session asks again when Nuvio is back.
++        if (leftAt != null) return false
++        val start = windowStart
++        if (start == null || nowMs - start >= WINDOW_MS) return false
++        restarted += state.source
++        return true
++    }
++
++    private companion object {
++        const val MIN_AWAY_MS = 5_000L
++        const val WINDOW_MS = 5_000L
++    }
++}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipEarlyStop.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipEarlyStop.kt
 new file mode 100644
 index 0000000..4685715
@@ -894,10 +949,10 @@ index 0000000..fe1e422
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
 new file mode 100644
-index 0000000..f186186
+index 0000000..42b8b58
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,463 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -957,7 +1012,13 @@ index 0000000..f186186
 +     * YouTube answers found before stay. After a clip that could not be heard it only finds the show.
 +     * [picked]: the show tapped in the pick list; then only that show is searched.
 +     */
-+    suspend fun runTyped(previous: ClipFinderState, typed: String, picked: ShowGuess? = null, emit: (ClipFinderState) -> Unit) {
++    suspend fun runTyped(previous: ClipFinderState, typed: String, picked: ShowGuess? = null, emit: (ClipFinderState) -> Unit) =
++        searchAgain(previous, previous.clues.copy(typed = typed.trim().take(MAX_TYPED), picked = picked), emit)
++
++    /** The search again with the same clues (the retry button after a failed search); nothing is read or listened to again. */
++    suspend fun runAgain(previous: ClipFinderState, emit: (ClipFinderState) -> Unit) = searchAgain(previous, previous.clues, emit)
++
++    private suspend fun searchAgain(previous: ClipFinderState, clues: ClipClues, emit: (ClipFinderState) -> Unit) {
 +        val start = previous.copy(
 +            stage = if (previous.noClip) previous.stage else ClipStage.Searching,
 +            failed = false,
@@ -968,7 +1029,7 @@ index 0000000..f186186
 +            answers = emptyList(),
 +            openYouTube = false,
 +            shows = emptyList(),
-+            clues = previous.clues.copy(typed = typed.trim().take(MAX_TYPED), picked = picked),
++            clues = clues,
 +        )
 +        guarded(Run(start, emit)) { it.search(null, null, mutableSetOf()) }
 +    }
@@ -1028,9 +1089,15 @@ index 0000000..f186186
 +            var mediaUrls = listOf(source)
 +            var pageUrl = ""
 +            if (!isFile) {
-+                val read = withTimeoutOrNull(PAGE_TIMEOUT_MS) { call { phone.readPage(source, it) } }
-+                    ?: return fail(ClipMessages.PAGE_TIMEOUT, fileHint = true)
-+                val pageJson = read.page ?: return fail(read.error ?: ClipMessages.PAGE_FAILED, fileHint = true)
++                var read = withTimeoutOrNull(PAGE_FIRST_TRY_MS) { call { phone.readPage(source, it) } }
++                if (read?.page == null) {
++                    change { it.copy(progress = "Trying the link again") }
++                    note("Link", "second try")
++                    read = withTimeoutOrNull(PAGE_SECOND_TRY_MS) { call { phone.readPage(source, it) } }
++                    change { it.copy(progress = "") }
++                }
++                val answer = read ?: return fail(ClipMessages.PAGE_TIMEOUT, fileHint = true)
++                val pageJson = answer.page ?: return fail(answer.error ?: ClipMessages.PAGE_FAILED, fileHint = true)
 +                timings.lap("page")
 +                val page = ClipPageParser.parse(pageJson)
 +                mediaUrls = page.videoUrls
@@ -1324,6 +1391,8 @@ index 0000000..f186186
 +
 +    companion object {
 +        const val PAGE_TIMEOUT_MS = 45_000L
++        const val PAGE_FIRST_TRY_MS = 20_000L
++        const val PAGE_SECOND_TRY_MS = 25_000L
 +        const val LISTEN_TIMEOUT_MS = 420_000L
 +        const val SEARCH_BUDGET_MS = 240_000L
 +        const val SHOW_BUDGET_MS = 120_000L
@@ -1349,21 +1418,25 @@ index 0000000..f186186
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
 new file mode 100644
-index 0000000..cf0a6c9
+index 0000000..c00bde4
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderScreen.kt
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,124 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import androidx.compose.material3.MaterialTheme
 +import androidx.compose.material3.Text
 +import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
 +import androidx.compose.runtime.LaunchedEffect
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.saveable.rememberSaveable
 +import androidx.compose.runtime.setValue
 +import androidx.compose.ui.platform.LocalUriHandler
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
 +import androidx.lifecycle.compose.collectAsStateWithLifecycle
 +import com.nuvio.app.core.ui.NuvioScreen
 +import com.nuvio.app.core.ui.NuvioScreenHeader
@@ -1414,6 +1487,18 @@ index 0000000..cf0a6c9
 +        runCatching { uriHandler.openUri(ClipYouTube.openUrl(video.video.id, startMs)) }
 +    }
 +    LaunchedEffect(source) { ClipFinderSession.start(source) }
++    val lifecycleOwner = LocalLifecycleOwner.current
++    DisposableEffect(lifecycleOwner) {
++        val observer = LifecycleEventObserver { _, event ->
++            when (event) {
++                Lifecycle.Event.ON_STOP -> ClipFinderSession.left()
++                Lifecycle.Event.ON_START -> ClipFinderSession.cameBack()
++                else -> Unit
++            }
++        }
++        lifecycleOwner.lifecycle.addObserver(observer)
++        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
++    }
 +    LaunchedEffect(state.openYouTube) {
 +        val first = state.youtube.firstOrNull()
 +        if (state.openYouTube && first != null) {
@@ -1432,7 +1517,7 @@ index 0000000..cf0a6c9
 +        }
 +        item { ClipStagesCard(state) }
 +        if (state.failed) {
-+            item { ClipFailureCard(state, onRetry = { ClipFinderSession.start(source, restart = true) }) }
++            item { ClipFailureCard(state, onRetry = { ClipFinderSession.retry() }) }
 +        }
 +        if (state.answers.isNotEmpty()) {
 +            item { ClipAnswersCard(state.answers, afterClip, onAfterClip = { afterClip = it }, onOpen = openAnswer) }
@@ -1463,10 +1548,10 @@ index 0000000..cf0a6c9
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
 new file mode 100644
-index 0000000..a5ba002
+index 0000000..932d3e2
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,304 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.addons.AddonRepository
@@ -1508,12 +1593,16 @@ index 0000000..a5ba002
 +    private var runId = 0
 +    private var pipeline: ClipFinderPipeline? = null
 +    private var memory: ClipMemory? = null
++    private val away = ClipAway()
++    /** The "Restarted" note of the last restart, put on every state shown afterwards (the run's own states do not carry it). */
++    private var restartNote: String? = null
 +
 +    /** Starts the search for [source]. Does nothing when that clip is already running or shown, unless [restart]. */
 +    fun start(source: String, restart: Boolean = false) {
 +        if (!restart && _state.value.source == source) return
 +        job?.cancel()
 +        val id = ++runId
++        restartNote = null
 +        _state.value = ClipFinderState(source = source)
 +        val native = ClipFinderBridge.current()
 +        val cache = object : ClipSubtitleCache {
@@ -1578,10 +1667,51 @@ index 0000000..a5ba002
 +        }
 +    }
 +
++    /**
++     * The failure button: after a search that failed with the clip heard, only the search runs again; else
++     * everything starts again. Reads the state when the job starts, so a note added right after is kept.
++     */
++    fun retry() {
++        val current = _state.value
++        val active = pipeline
++        if (active == null || current.lines.isEmpty() || current.noClip) return start(current.source, restart = true)
++        job?.cancel()
++        val id = ++runId
++        val armed = ClipPlayTargets.current()
++        job = scope.launch {
++            active.runAgain(_state.value) { next -> if (id == runId) show(next, armed) }
++        }
++    }
++
++    /** Nuvio went to the background (the screen's ON_STOP). */
++    fun left() {
++        val shown = _state.value
++        away.left(epochMs(), failedSource = shown.source.takeIf { shown.failed })
++    }
++
++    /** Nuvio is on screen again (ON_START): a search that failed while away runs again, once. */
++    fun cameBack() {
++        away.cameBack(epochMs())
++        val shown = _state.value
++        if (shown.failed) restartIfAway(shown)
++    }
++
++    private fun restartIfAway(shown: ClipFinderState) {
++        val now = epochMs()
++        if (!shown.failed || !away.shouldRestart(shown, now)) return
++        retry()
++        restartNote = "Nuvio was in the background for ${away.awayFor(now) / 1000} s"
++        note("Restarted", restartNote.orEmpty())
++    }
++
 +    /** A state from the run; Mo went on when an answer was opened since it started (a new target is armed then). */
 +    private fun show(next: ClipFinderState, armed: ClipPlayTarget?) {
-+        _state.update { it.then(next, wentOn = ClipPlayTargets.current() !== armed) }
++        _state.update { it.then(next, wentOn = ClipPlayTargets.current() !== armed).withRestartNote() }
++        // The run may emit from another thread: the restart (it cancels and launches jobs) goes to the main thread.
++        if (next.failed) scope.launch { restartIfAway(_state.value) }
 +    }
++
++    private fun ClipFinderState.withRestartNote() = restartNote?.let { withNote("Restarted", it) } ?: this
 +
 +    /** The pick list for what was typed so far ([ClipShowPicker]): the catalogs' search and the titles Nuvio knows. */
 +    suspend fun pickShows(typed: String): List<ShowGuess> {
@@ -5152,6 +5282,91 @@ index 0000000..1f3c524
 +        assertNull(ClipAlign.align(cues().subList(25, 27), recap))
 +    }
 +}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipAwayTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipAwayTest.kt
+new file mode 100644
+index 0000000..46e6914
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipAwayTest.kt
+@@ -0,0 +1,79 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertTrue
++
++class ClipAwayTest {
++    private val failed = ClipFinderState(source = "https://clips.example.test/a", failed = true)
++    private val running = ClipFinderState(source = "https://clips.example.test/a")
++
++    @Test
++    fun `away for 2 seconds does not restart`() {
++        val away = ClipAway()
++        away.left(1_000)
++        assertEquals(2_000, away.cameBack(3_000))
++        assertFalse(away.shouldRestart(failed, 3_100))
++    }
++
++    @Test
++    fun `away for 40 seconds and failed on return restarts once`() {
++        val away = ClipAway()
++        away.left(1_000)
++        assertEquals(40_000, away.cameBack(41_000))
++        assertFalse(away.shouldRestart(running, 41_100))
++        assertTrue(away.shouldRestart(failed, 42_000))
++        assertFalse(away.shouldRestart(failed, 43_000), "a second failure of the same source")
++    }
++
++    @Test
++    fun `a failure after the window does not restart`() {
++        val away = ClipAway()
++        away.left(0)
++        away.cameBack(40_000)
++        assertFalse(away.shouldRestart(failed, 45_000))
++    }
++
++    @Test
++    fun `a failure while still away restarts on return, not before`() {
++        val away = ClipAway()
++        away.left(1_000)
++        assertFalse(away.shouldRestart(failed, 2_000), "still away")
++        assertEquals(1_000, away.awayFor(2_000))
++        away.cameBack(41_000)
++        assertTrue(away.shouldRestart(failed, 41_000))
++    }
++
++    @Test
++    fun `a failure already on screen before leaving does not restart`() {
++        val away = ClipAway()
++        away.left(1_000, failedSource = failed.source)
++        away.cameBack(41_000)
++        assertFalse(away.shouldRestart(failed, 41_000))
++    }
++
++    @Test
++    fun `a different source can restart again`() {
++        val away = ClipAway()
++        away.left(0)
++        away.cameBack(10_000)
++        assertTrue(away.shouldRestart(failed, 10_010))
++        assertFalse(away.shouldRestart(failed, 10_020))
++        assertTrue(away.shouldRestart(failed.copy(source = "https://clips.example.test/b"), 10_030))
++    }
++
++    @Test
++    fun `never left means no time away and no restart`() {
++        val away = ClipAway()
++        assertEquals(0, away.cameBack(5_000))
++        assertFalse(away.shouldRestart(failed, 5_100))
++    }
++
++    @Test
++    fun `a failure that is not a failure never restarts`() {
++        val away = ClipAway()
++        away.left(0)
++        assertFalse(away.shouldRestart(running, 10))
++    }
++}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipEpisodeCacheTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipEpisodeCacheTest.kt
 new file mode 100644
 index 0000000..c4ffd40
@@ -5312,10 +5527,10 @@ index 0000000..31e890e
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
 new file mode 100644
-index 0000000..4ec8f81
+index 0000000..d5abe8b
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
-@@ -0,0 +1,437 @@
+@@ -0,0 +1,481 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.EmptyCoroutineContext
@@ -5379,6 +5594,7 @@ index 0000000..4ec8f81
 +        val silent: Boolean = false,
 +        val silentListen: Boolean = false,
 +        val screenText: List<String> = emptyList(),
++        val failFirstReads: Int = 0,
 +    ) : ClipFinderNative {
 +        var readLinks = 0
 +        var listenCalls = 0
@@ -5390,7 +5606,7 @@ index 0000000..4ec8f81
 +            readLinks++
 +            if (silent) return
 +            listener.onNote("Page loaded", "yes, after 3 s")
-+            if (pageJson != null) listener.onPage(pageJson) else listener.onFailed("Reading link", pageError)
++            if (pageJson != null && readLinks > failFirstReads) listener.onPage(pageJson) else listener.onFailed("Reading link", pageError)
 +        }
 +
 +        override fun listen(mediaUrls: List<String>, pageUrl: String, listener: ClipNativeListener) {
@@ -5442,6 +5658,8 @@ index 0000000..4ec8f81
 +        suspend fun run(source: String = link) = pipeline().run(source) { states += it }
 +
 +        suspend fun typed(name: String) = pipeline().runTyped(last, name) { states += it }
++
++        suspend fun again() = pipeline().runAgain(last) { states += it }
 +
 +        suspend fun picked(show: ShowGuess) = pipeline().runTyped(last, show.name, show) { states += it }
 +    }
@@ -5633,6 +5851,28 @@ index 0000000..4ec8f81
 +    }
 +
 +    @Test
++    fun `a page that fails once is read again and the run goes on`() = runTest {
++        val fake = FakeNative(pageJson = pageJson(), lines = clipLines, failFirstReads = 1)
++        val h = Harness(fake)
++        h.run()
++        assertEquals(2, fake.readLinks)
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertFalse(h.last.failed)
++        assertEquals("", h.last.progress)
++        assertEquals("second try", h.last.notes.first { it.label == "Link" }.value)
++    }
++
++    @Test
++    fun `a page that fails twice ends as it did with one try`() = runTest {
++        val fake = FakeNative(pageJson = pageJson(), failFirstReads = 2, pageError = "The page did not load.")
++        val h = Harness(fake)
++        h.run()
++        assertEquals(2, fake.readLinks)
++        assertFailed(h, ClipStage.ReadingLink, "The page did not load.", fileHint = true)
++        assertEquals(0, fake.listenCalls)
++    }
++
++    @Test
 +    fun `a page without a video address`() = runTest {
 +        val fake = FakeNative(pageJson = pageJson(videos = emptyList(), playAddr = null), lines = clipLines)
 +        val h = Harness(fake)
@@ -5737,8 +5977,27 @@ index 0000000..4ec8f81
 +        advanceTimeBy(46_000)
 +        runCurrent()
 +        assertFailed(h, ClipStage.ReadingLink, ClipMessages.PAGE_TIMEOUT, fileHint = true)
-+        assertEquals(1, fake.cancels)
++        assertEquals(2, fake.readLinks)
++        assertEquals(2, fake.cancels)
 +        job.join()
++    }
++
++    @Test
++    fun `searching again after a failed search reads and listens to nothing`() = runTest {
++        val addon = FakeSubtitleAddon(texts)
++        addon.links = { emptyList() }
++        val fake = FakeNative(pageJson = pageJson(), lines = clipLines)
++        val h = Harness(fake, addon = addon)
++        h.run()
++        assertFailed(h, ClipStage.Searching, ClipMessages.NO_SUBTITLES, fileHint = false)
++        val heard = h.last.lines
++        addon.links = { id -> listOf(ClipSubtitleLink("https://subs.example.test/$id.srt", "eng")) }
++        h.again()
++        assertEquals(1, fake.readLinks)
++        assertEquals(1, fake.listenCalls)
++        assertEquals(heard, h.last.lines)
++        assertEquals(ClipStage.Done, h.last.stage)
++        assertFalse(h.last.failed)
 +    }
 +
 +    @Test
@@ -9987,11 +10246,12 @@ index 0000000..e557f67
 +}
 diff --git a/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift b/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift
 new file mode 100644
-index 0000000..6bc50aa
+index 0000000..f994975
 --- /dev/null
 +++ b/iosApp/iosApp/ClipFinder/ClipFinderNativeImpl.swift
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,280 @@
 +import Foundation
++import UIKit
 +import ComposeApp
 +
 +enum ClipFinderRegistration {
@@ -10030,10 +10290,25 @@ index 0000000..6bc50aa
 +    private var afterFrames: (() -> Void)?
 +    private var cookies: [HTTPCookie] = []
 +    private var userAgent = ""
++    private var background: UIBackgroundTaskIdentifier = .invalid
++
++    private func beginBackground() {
++        guard background == .invalid else { return }
++        background = UIApplication.shared.beginBackgroundTask(withName: "nuvio.clipfinder") { [weak self] in
++            self?.endBackground()
++        }
++    }
++
++    private func endBackground() {
++        guard background != .invalid else { return }
++        UIApplication.shared.endBackgroundTask(background)
++        background = .invalid
++    }
 +
 +    func readPage(link: String, listener: ClipNativeListener) {
 +        DispatchQueue.main.async {
 +            self.stopWork()
++            self.beginBackground()
 +            self.run += 1
 +            let run = self.run
 +            let reader = ClipPageReader()
@@ -10057,6 +10332,7 @@ index 0000000..6bc50aa
 +    func listen(mediaUrls: [String], pageUrl: String, listener: ClipNativeListener) {
 +        DispatchQueue.main.async {
 +            self.stopWork()
++            self.beginBackground()
 +            self.run += 1
 +            let run = self.run
 +            guard let first = mediaUrls.first else {
@@ -10178,6 +10454,7 @@ index 0000000..6bc50aa
 +        afterFrames = nil
 +        framesRunning = false
 +        runAfterListening()
++        endBackground()
 +    }
 +
 +    private func runAfterListening() {
