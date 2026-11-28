@@ -48,8 +48,8 @@ Kotlin Multiplatform + Compose (shared app code), Swift (iOS shell and extension
 5. `ShowGuesser` (Kotlin): caption words and hashtags -> Nuvio search -> up to 3 shows. A
    "S2E5"-style hint in the caption is tried first.
 6. `EpisodeSubtitleSource` (Kotlin): for a show, fetches one subtitle per episode through the
-   installed subtitle add-ons, 6 at a time, cached on disk (cap 50 MB), stops early on a
-   decisive match.
+   installed subtitle add-ons, 10 at a time, cached on disk (cap 200 MB), stops early on a
+   decisive match. After a sure find `ClipShowFill` keeps the show's other files (4 at a time).
 7. `ClipMatcher` (Kotlin, pure): finds where the transcript's word triples cluster in an
    episode's cues. Returns episode, start, end, confidence. A guessed show is only accepted
    if its subtitles actually match, so wrong guesses fall away by themselves.
@@ -60,7 +60,9 @@ Kotlin Multiplatform + Compose (shared app code), Swift (iOS shell and extension
 - `ClipRequest(link | fileUrl)`; `ClipInfo(caption, hashtags, author, thumbnailUrl)`
 - `ClipLine(text, startMs, endMs)`; `EpisodeCues(videoId, season, episode, cues)`
 - `ClipCandidate(videoId, season, episode, startMs, endMs, confidence, hits, confident)`
-- Disk: subtitle cache only (`clipfinder-subs/<metaId>/<videoId>.txt`). No clip is ever stored.
+- Disk: subtitle cache (`clipfinder-subs/<metaId>/<videoId>.txt`). No clip is ever stored.
+- Phone settings (UserDefaults `clipfinder.<key>`): `memory` (shows and posters shared before) and `history`
+  (`ClipHistory`: the last 20 sure answers: link, page address, show, episode, times; no clip sound or text).
 
 ## Decisions log
 - 2026-11-15 | On-device recognition, no API key, no Claude at runtime | Mo's usage and privacy.
@@ -86,6 +88,18 @@ Kotlin Multiplatform + Compose (shared app code), Swift (iOS shell and extension
 - 2026-11-15 | Share extension opens the app through the responder chain, notification as fallback |
   extensions cannot name UIApplication.open; the notification tap reuses the app's existing "deeplink" handler.
 - 2026-11-15 | Shared video = file:// link parsed in Kotlin, opened in place | no copy of the video is stored.
+- 2026-11-28 | Milestone 9. `nuvio://clip` with no link opens a start screen (paste a link, recent clips);
+  entry points are one icon in Library and one row in Settings | smallest touch of upstream files.
+- 2026-11-28 | A run that failed while Nuvio was in the background restarts once on return (`ClipAway`), and
+  iOS background time is asked for while the clip is read and heard | timeouts used to fire on return.
+- 2026-11-28 | "Search again" reuses the heard lines (`runAgain`); the page gets a second try (20 s + 25 s) |
+  listening is the slow part and a first page load often just stalls.
+- 2026-11-28 | `ClipHistory`: a clip is the same when its link is the same, or its page address names a clip
+  (`/video/`, `/reel/`, `/p/`) and matches without the share tags; a stored answer plays at its stored time
+  with no per-stream line-up (no lines are kept) | a login wall address is shared by many clips (review find).
+- 2026-11-28 | Speed: window 6 -> 10, frames read beside listening, page poll 0.5 s with a 2 s floor, iOS 26
+  speech in two passes over 100 s, background fill of the found show | every saving is an estimate until a
+  `Timings` line from the phone confirms it.
 
 ## Known problems
 - Mac test 2026-11-15 (3 real clips): one Speech request on a long file returns only the last

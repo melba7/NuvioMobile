@@ -5878,10 +5878,10 @@ index 0000000..31e890e
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
 new file mode 100644
-index 0000000..7202c35
+index 0000000..abb39b3
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipelineTest.kt
-@@ -0,0 +1,544 @@
+@@ -0,0 +1,552 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.EmptyCoroutineContext
@@ -6104,10 +6104,10 @@ index 0000000..7202c35
 +        assertEquals("tt001:2:5", entry.videoId)
 +        assertEquals("Made Up Show", entry.show.name)
 +
-+        // Shared again by another link to the same page: the page is read, nothing is downloaded or listened to.
++        // Shared again by a short link that leads to the same page: the page is read, nothing is downloaded or listened to.
 +        val again = FakeNative(pageJson = pageJson(), lines = clipLines)
 +        val second = Harness(again, stored = stored, withHistory = true)
-+        second.run("$link?share=2")
++        second.run("https://clips.example.test/t/AbCd")
 +        assertEquals(ClipStage.Done, second.last.stage)
 +        assertFalse(second.last.failed)
 +        assertEquals(entry.videoId, second.last.answers.single().candidate.videoId)
@@ -6125,6 +6125,14 @@ index 0000000..7202c35
 +        assertEquals(ClipStage.Done, third.last.stage)
 +        assertEquals(0, same.readLinks)
 +        assertEquals(0, same.listenCalls)
++
++        // So is the page's own address with another share tag.
++        val tagged = FakeNative(pageJson = pageJson(), lines = clipLines)
++        val fourth = Harness(tagged, stored = stored, withHistory = true)
++        fourth.run("$link?share=2")
++        assertEquals(entry.videoId, fourth.last.answers.single().candidate.videoId)
++        assertEquals(0, tagged.readLinks)
++        assertEquals(0, tagged.listenCalls)
 +    }
 +
 +    @Test
