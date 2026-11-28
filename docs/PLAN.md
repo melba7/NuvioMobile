@@ -216,6 +216,8 @@ for milestone 4 or after a check fails twice.
   - [ ] 9b. A clearer screen (moving progress, one clear Play button, Details closed by default)
   - [ ] 9c. Fewer dead ends (search-only retry, second try for the page, restart after the background)
   - [ ] 9d. Recent clips; the same clip twice answers at once
+  - [ ] 9e. Faster (Mo: "don't love the delay"): fill the show after a find, 10 fetches at a time, frames beside listening, shorter page floor, iOS 26 in two passes
+  - Build order: 9a, 9e, 9c, 9b, 9d.
 
 - [ ] **8. Arabic** (after v1 ships; Mo wants it). Speech locale picked from the show's
   language or a setting; Arabic subtitles from OpenSubtitles; Arabic text normalising
