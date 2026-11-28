@@ -223,6 +223,11 @@ for milestone 4 or after a check fails twice.
     at once and is listed under Recent clips; a second clip of the same show is faster (`Kept for next time` on
     the first, a shorter `Timings` line on the second); a clip over 100 s on iOS 26 shows two `Listening` lines.
 
+- [ ] **10. Better YouTube finding** (Mo 2026-11-28: a podcast clip should bring up the full video at that part; one pull request, one Mac build; plan: docs/CLIPFINDER-YOUTUBE.md)
+  - [ ] 10a. Search YouTube again after listening (text on screen, hashtags as words, a heard phrase)
+  - [ ] 10b. The full video first (a second search for videos over 20 minutes, 8 videos a round, links in descriptions)
+  - [ ] 10c. The YouTube answer is shown when it is known, not after the episode search
+
 - [ ] **8. Arabic** (after v1 ships; Mo wants it). Speech locale picked from the show's
   language or a setting; Arabic subtitles from OpenSubtitles; Arabic text normalising
   (diacritics, letter forms). Test clip: Love Is Blind: Habibi (on Mo's Mac).

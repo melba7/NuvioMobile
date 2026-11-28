@@ -100,6 +100,12 @@ Kotlin Multiplatform + Compose (shared app code), Swift (iOS shell and extension
 - 2026-11-28 | Speed: window 6 -> 10, frames read beside listening, page poll 0.5 s with a 2 s floor, iOS 26
   speech in two passes over 100 s, background fill of the found show | every saving is an estimate until a
   `Timings` line from the phone confirms it.
+- 2026-11-28 | Milestone 10. YouTube is searched in two rounds (`ClipTubeRun`): before listening with the page's
+  words, after it with the text on screen, the hashtags and a heard phrase. The first two searches of a round
+  are also asked for videos over 20 minutes, 8 videos a round are read, and a short video's linked video is
+  read too. The YouTube card shows as soon as a video matches; opening by itself still waits for the episode
+  search | short re-cuts filled the 6 videos checked and the full video was never read. Every guess about
+  YouTube is listed in docs/CLIPFINDER-YOUTUBE.md and unproven until the phone's Details notes show it.
 
 ## Known problems
 - Mac test 2026-11-15 (3 real clips): one Speech request on a long file returns only the last
