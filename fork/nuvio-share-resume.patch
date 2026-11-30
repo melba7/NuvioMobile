@@ -9357,7 +9357,7 @@ index 0000000..9745cf0
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
 new file mode 100644
-index 0000000..d987747
+index 0000000..925052e
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
 @@ -0,0 +1,60 @@
@@ -9396,7 +9396,7 @@ index 0000000..d987747
 +    }
 +
 +    @Test
-+    fun `patient by default: the model is waited for as before`() = runTest {
++    fun `patient by default, the model is waited for as before`() = runTest {
 +        val subject = finder()
 +        subject.find(clues, lines) { label, value -> notes[label] = value }
 +        assertEquals(12_000L, currentTime)
