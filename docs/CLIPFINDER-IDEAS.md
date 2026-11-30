@@ -35,9 +35,9 @@ best so far.
 
 | # | Finding | For Mo | Built now |
 |---|---------|--------|-----------|
-| D1 | Only one automatic new link per download, ever (`resolveAttempts` is never reset by progress). | A big file whose link expires twice ends Failed. | Yes (shared Kotlin) |
-| D2 | A network failure is never tried again by itself after the 3 quick tries. | After 2 minutes of bad signal an item stays Failed until tapped. | Yes (shared Kotlin, capped) |
-| D3 | A link that expires while Nuvio is closed shows Failed on the next open instead of getting a new link. | Episodes of an overnight season need a manual Retry. | Yes (shared Kotlin) |
+| D1 | Only one automatic new link per download, ever (`resolveAttempts` is never reset by progress). | A big file whose link expires twice ends Failed. | Yes (shared Kotlin): the count resets once a new link has delivered 1 MiB |
+| D2 | A network failure is never tried again by itself after the 3 quick tries. | After 2 minutes of bad signal an item stays Failed until tapped. | Already fixed by pull request #11, merged the same night |
+| D3 | A link that expires while Nuvio is closed shows Failed on the next open instead of getting a new link. | Episodes of an overnight season need a manual Retry. | Already fixed by pull request #11 |
 | D4 | No free-space check before a download starts. | A too-big download fills the phone, then fails. | No: the expected size is often a guess; needs Mo's OK |
 | D5 | Queued episodes are not started when iOS wakes Nuvio in the background. | The rest of a season waits until Nuvio is opened. | No: iOS-only code, cold start risk |
 | D6 | An expired link throws away what was downloaded. | A file paused at 90% starts again from zero the next day. | No: large and risky |

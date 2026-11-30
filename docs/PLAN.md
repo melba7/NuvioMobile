@@ -1,7 +1,7 @@
 Done: 7 (1 to 6, 7a) | Last cleanup: none | 7c to 7g are merged to `cmp-rewrite` and on TestFlight, not yet ticked (phone checks never reported line by line).
 Milestone 9 (smoother run, a way in from the app, recent clips, less waiting) was built and merged to `cmp-rewrite` on 2026-11-28 (Fork check green, Fable review done); not ticked until Mo's phone check. Next: 7b, then 8.
 Milestone 10 (the full YouTube video for a podcast or interview clip) was built on 2026-11-28 (Fork check green on the first run, pull request #9); not ticked until Mo's phone check.
-Milestone 11 (kept shows first, no waiting for Apple's model, three downloads fixes) was built on 2026-11-30; pull request open, not merged (waits on Mo).
+Milestone 11 (kept shows first, no waiting for Apple's model, one downloads fix) was built on 2026-11-30; pull request open, not merged (waits on Mo).
 The long implementation notes of earlier milestones moved to docs/plan-notes/ (12k lines; open only when needed).
 
 Waiting on Mo: 1 movie clip with its name and rough time.
@@ -242,7 +242,7 @@ for milestone 4 or after a check fails twice.
 - [ ] **11. More speed and accuracy, and a downloads check** (Mo 2026-11-30; one pull request, one Mac build; plan: docs/CLIPFINDER-IDEAS.md)
   - [ ] 11a. Kept shows first: what was heard is matched with the subtitle files already on the phone before any guessing
   - [ ] 11b. Apple's model is not waited for when a clue already names a show; it is asked only when that search fails
-  - [ ] 11c. Downloads: a new link more than once per download, a network failure tried again by itself (2 times), a link that expired while Nuvio was closed gets a new one on the next open
+  - [ ] 11c. Downloads: a new link more than once per download (the count resets after 1 MiB from the new link). The two other fixes found here were already made by pull request #11.
   - Fable planned, Sonnet built, Opus reviewed. Kotlin only. Not merged until Mo says so.
   - Tick after Mo's phone check: a second clip of a show found before shows `Kept shows: found in ...` in Details and a
     short `Timings` line; a clip whose caption names the show shows `Apple's model: not waited for`.

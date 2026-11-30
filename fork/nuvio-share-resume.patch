@@ -5594,82 +5594,114 @@ index 0000000..7d7dfec
 +    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsOrchestrator.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsOrchestrator.kt
-index 82c789f..b7de526 100644
+index 82c789f..d572990 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsOrchestrator.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsOrchestrator.kt
-@@ -12,6 +12,9 @@ import com.nuvio.app.features.details.isReleasedBy
- import com.nuvio.app.features.details.normalizeSeasonNumber
- import com.nuvio.app.features.details.sortedPlayableEpisodes
- import com.nuvio.app.features.downloads.core.DownloadNetworkGate
-+import com.nuvio.app.features.downloads.core.DownloadNetworkState
-+import com.nuvio.app.features.downloads.core.NetworkRetryCandidate
-+import com.nuvio.app.features.downloads.core.NetworkRetryPolicy
- import com.nuvio.app.features.downloads.core.DownloadQualityPolicy
- import com.nuvio.app.features.downloads.core.DownloadStreamSelector
- import com.nuvio.app.features.downloads.core.DownloadUrlRules
-@@ -161,9 +164,10 @@ object DownloadsOrchestrator {
-         loadSmartPending()
+@@ -162,12 +162,14 @@ object DownloadsOrchestrator {
          scope.launch { runResolverLoop() }
          scope.launch {
--            DownloadsNetworkMonitor.state.collect {
-+            DownloadsNetworkMonitor.state.collect { network ->
+             DownloadsNetworkMonitor.state.collect {
++                DownloadsRepository.recoverFailedItems()
                  kickResolver()
                  scheduleSmart(0L)
-+                retryNetworkFailures(network)
              }
          }
          scope.launch {
-@@ -175,6 +179,27 @@ object DownloadsOrchestrator {
+             DownloadSettingsRepository.state.collect {
++                DownloadsRepository.recoverFailedItems()
+                 kickResolver()
+                 scheduleSmart(0L)
+             }
+@@ -198,6 +200,7 @@ object DownloadsOrchestrator {
+         if (!started) return
+         // Attempts that were each cut short while the app was suspended must not have used up the retry budget.
+         DownloadsRepository.resetQueuedRetries()
++        DownloadsRepository.recoverFailedItems()
+         kickResolver()
          scheduleSmart(0L)
      }
+@@ -205,6 +208,7 @@ object DownloadsOrchestrator {
+     /** The app was woken in the background (finished transfers, refresh task): look at the queue again. */
+     fun onBackgroundWake() {
+         if (!started) return
++        DownloadsRepository.recoverFailedItems()
+         kickResolver()
+         scheduleSmart(0L)
+     }
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
+index 25e6b24..9977c39 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
+@@ -3,12 +3,14 @@ package com.nuvio.app.features.downloads
+ import com.nuvio.app.features.downloads.core.DlContext
+ import com.nuvio.app.features.downloads.core.DlEffect
+ import com.nuvio.app.features.downloads.core.DlEvent
++import com.nuvio.app.features.downloads.core.DlFailureKind
+ import com.nuvio.app.features.downloads.core.DlState
+ import com.nuvio.app.features.downloads.core.DlTransition
+ import com.nuvio.app.features.downloads.core.DownloadStateMachine
+ import com.nuvio.app.features.downloads.core.DownloadStorageMath
+ import com.nuvio.app.features.downloads.core.DownloadTransferFailure
+ import com.nuvio.app.features.downloads.core.DownloadUrlRules
++import com.nuvio.app.features.downloads.core.FailedRecoveryPolicy
+ import com.nuvio.app.features.downloads.core.ResolveRetryPolicy
+ import com.nuvio.app.features.downloads.core.SmartDeletionPolicy
+ import com.nuvio.app.features.player.SubtitleRequestExtras
+@@ -43,6 +45,9 @@ object DownloadsRepository {
+     private var nextDownloadOrdinal = 0L
+     private var lastProgressPersistEpochMs = 0L
  
-+    // In memory only (the stored record has no field for it): automatic retries spent per item since app start.
-+    private val networkRetries = mutableMapOf<String, Int>()
++    /** Download id -> automatic restarts after a network failure in this process (see [FailedRecoveryPolicy]). */
++    private val networkRecoveries = mutableMapOf<String, Int>()
 +
-+    /** The network came back: give failed network downloads another go, at most twice each. */
-+    private fun retryNetworkFailures(network: DownloadNetworkState) {
-+        val items = DownloadsRepository.uiState.value.items
-+        networkRetries.keys.retainAll(items.filter { it.status != DownloadStatus.Completed }.mapTo(HashSet()) { it.id })
-+        val candidates = items.map {
-+            NetworkRetryCandidate(
-+                id = it.id,
-+                state = it.status.toDlState(),
-+                failureKind = it.dlContext().failureKind,
-+                autoRetries = networkRetries[it.id] ?: 0,
-+            )
-+        }
-+        NetworkRetryPolicy.idsToRetry(candidates, network, DownloadSettingsRepository.state.value.wifiOnly).forEach { id ->
-+            networkRetries[id] = (networkRetries[id] ?: 0) + 1
-+            DownloadsRepository.retryDownload(id)
+     /** True once the repository has been loaded in this process (false in a background launch that never started the UI). */
+     val isLoaded: Boolean
+         get() = hasLoaded
+@@ -430,6 +435,26 @@ object DownloadsRepository {
+         }
+     }
+ 
++    /**
++     * Failed items that can recover without the user (see [FailedRecoveryPolicy] and state machine rows 18 and 19):
++     * an expired link is resolved again, a network failure restarts the same transfer. Called when the list was
++     * loaded, the app came to the foreground or the network changed. No-op before the repository was loaded.
++     */
++    internal fun recoverFailedItems() {
++        if (!hasLoaded) return
++        val now = DownloadsClock.nowEpochMs()
++        val wifiOnly = DownloadSettingsRepository.state.value.wifiOnly
++        val network = DownloadsNetworkMonitor.state.value
++        for (item in _uiState.value.items.filter { it.status == DownloadStatus.Failed }) {
++            val kind = item.failureKind?.let { name -> DlFailureKind.entries.firstOrNull { it.name == name } }
++            val recoveries = networkRecoveries[item.id] ?: 0
++            if (!FailedRecoveryPolicy.mayRecover(kind, item.updatedAtEpochMs, now, wifiOnly, network, recoveries)) continue
++            val transition = reduceFor(item, DlEvent.AutoRecover)
++            if (transition.changed && kind == DlFailureKind.Network) networkRecoveries[item.id] = recoveries + 1
++            restartFromUserAction(item, transition)
 +        }
 +    }
 +
-     fun kickResolver() {
-         resolverKicks.trySend(Unit)
-     }
-diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
-index 25e6b24..d9f9790 100644
---- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
-+++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
-@@ -796,7 +796,16 @@ object DownloadsRepository {
-             if (shouldPersistNormalized) {
-                 persist()
-             }
--            normalized.filter { it.status == DownloadStatus.Downloading && it.id !in activeHandles }
-+            // A link that expired while the app was closed is handled like a live expiry (resolve a fresh one).
-+            val before = DownloadsCodec.decodeItems(payload).associateBy { it.id }
-+            normalized.forEach { item ->
-+                val was = before[item.id]?.status?.toDlState() ?: return@forEach
-+                val transition = DownloadStateMachine.restoredLinkExpiredTransition(
-+                    was, item.status.toDlState(), item.dlContext(),
-+                )
-+                if (transition?.next == DlState.Queued) requeueItem(item, transition.context)
-+            }
-+            _uiState.value.items.filter { it.status == DownloadStatus.Downloading && it.id !in activeHandles }
-                 .forEach(::startDownload)
-         }
+     /**
+      * The app came to the foreground: every queued item starts over with a full retry budget and is due at once.
+      * Resolutions that were cut short by the app being suspended count as transient failures, and a few of them in a
+@@ -695,7 +720,7 @@ object DownloadsRepository {
+             event = event,
+         )
  
-@@ -830,6 +839,10 @@ object DownloadsRepository {
+-    /** Rows 12-15: resume, retry. Either goes back to the transfer or to the resolver. */
++    /** Rows 12-15, 18 and 19: resume, retry, automatic recovery. Either goes back to the transfer or to the resolver. */
+     private fun restartFromUserAction(item: DownloadItem, transition: DlTransition) {
+         if (!transition.changed) return
+         val next = transition.next ?: return
+@@ -802,6 +827,7 @@ object DownloadsRepository {
+ 
+         DownloadsOrchestrator.ensureStarted()
+         DownloadsOrchestrator.kickResolver()
++        recoverFailedItems()
+     }
+ 
+     private fun startDownload(item: DownloadItem) {
+@@ -830,12 +856,17 @@ object DownloadsRepository {
                  totalBytes = totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
                  updatedAtEpochMs = now,
                  errorMessage = null,
@@ -5680,6 +5712,13 @@ index 25e6b24..d9f9790 100644
              )
          }
      }
+ 
+     private fun onTransferSucceeded(id: String, localFileUri: String, totalBytes: Long?) {
+         activeHandles.remove(id)
++        networkRecoveries.remove(id)
+         val item = itemById(id) ?: return
+         val transition = reduceFor(item, DlEvent.TransferSucceeded)
+         if (!transition.changed) return
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/CompletedFileRules.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/CompletedFileRules.kt
 new file mode 100644
 index 0000000..82fe87c
@@ -5710,10 +5749,27 @@ index 0000000..82fe87c
 +            looksLikePlaceholder(actualBytes, expectedBytes)
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
-index 4d08a49..508d558 100644
+index 4d08a49..8a3b4b8 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
-@@ -83,6 +83,26 @@ object DownloadStateMachine {
+@@ -34,6 +34,8 @@ sealed interface DlEvent {
+     data object UserResume : DlEvent
+     data object UserRetry : DlEvent
+     data object Delete : DlEvent
++    /** A failed item is looked at again without the user: app opened, network back. */
++    data object AutoRecover : DlEvent
+ }
+ 
+ enum class DlEffect {
+@@ -74,6 +76,7 @@ object DownloadStateMachine {
+             DlEvent.UserResume -> onUserResume(state, context)
+             DlEvent.UserRetry -> onUserRetry(state, context)
+             DlEvent.Delete -> onDelete(state, context)
++            DlEvent.AutoRecover -> onAutoRecover(state, context)
+         }
+     }
+ 
+@@ -83,6 +86,16 @@ object DownloadStateMachine {
      private fun change(next: DlState?, context: DlContext, vararg effects: DlEffect): DlTransition =
          DlTransition(next = next, context = context, effects = effects.toList(), changed = true)
  
@@ -5727,20 +5783,10 @@ index 4d08a49..508d558 100644
 +
 +    const val PROVEN_LINK_BYTES = 1L * 1024 * 1024
 +
-+    /**
-+     * An item that was Downloading when the app closed and comes back Failed with an expired link goes through the
-+     * same event as a live failure. Null when nothing applies (including items that were already Failed).
-+     */
-+    fun restoredLinkExpiredTransition(wasState: DlState, restored: DlState, context: DlContext): DlTransition? {
-+        if (wasState != DlState.Downloading || restored != DlState.Failed) return null
-+        if (context.failureKind != DlFailureKind.LinkExpired) return null
-+        return reduce(DlState.Downloading, context, DlEvent.TransferFailed(DlFailureKind.LinkExpired))
-+    }
-+
      // Rows 1 and 2.
      private fun onRequest(state: DlState?, context: DlContext): DlTransition = when (state) {
          null -> change(DlState.Queued, context, DlEffect.Persist, DlEffect.StartResolve)
-@@ -221,8 +241,10 @@ object DownloadStateMachine {
+@@ -221,8 +234,10 @@ object DownloadStateMachine {
          if (state == DlState.Failed) retryFailed(context) else unchanged(state, context)
  
      private fun retryFailed(context: DlContext): DlTransition {
@@ -5753,44 +5799,83 @@ index 4d08a49..508d558 100644
          return when {
              reResolve -> change(
                  DlState.Queued,
-diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicy.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicy.kt
+@@ -242,6 +257,43 @@ object DownloadStateMachine {
+         }
+     }
+ 
++    // Rows 18 and 19: no user involved. An expired auto-selected link gets its one re-resolve; a network failure
++    // restarts the same transfer.
++    private fun onAutoRecover(state: DlState?, context: DlContext): DlTransition {
++        if (state != DlState.Failed) return unchanged(state, context)
++        return when (context.failureKind) {
++            DlFailureKind.LinkExpired ->
++                if (context.autoSelected && context.resolveAttempts < MAX_RESOLVE_ATTEMPTS) {
++                    change(
++                        DlState.Queued,
++                        context.copy(
++                            resolveAttempts = context.resolveAttempts + 1,
++                            hasSourceUrl = false,
++                            failureKind = null,
++                        ),
++                        DlEffect.CancelTransfer,
++                        DlEffect.DeleteFiles,
++                        DlEffect.Persist,
++                        DlEffect.StartResolve,
++                    )
++                } else {
++                    unchanged(state, context)
++                }
++            DlFailureKind.Network ->
++                if (context.hasSourceUrl) {
++                    change(
++                        DlState.Downloading,
++                        context.copy(failureKind = null),
++                        DlEffect.Persist,
++                        DlEffect.StartTransfer,
++                    )
++                } else {
++                    unchanged(state, context)
++                }
++            else -> unchanged(state, context)
++        }
++    }
++
+     // Row 16.
+     private fun onDelete(state: DlState?, context: DlContext): DlTransition {
+         if (state == null) return unchanged(null, context)
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicy.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicy.kt
 new file mode 100644
-index 0000000..0d187ad
+index 0000000..1d7d0b6
 --- /dev/null
-+++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicy.kt
-@@ -0,0 +1,34 @@
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicy.kt
+@@ -0,0 +1,29 @@
 +package com.nuvio.app.features.downloads.core
 +
-+data class NetworkRetryCandidate(
-+    val id: String,
-+    val state: DlState,
-+    val failureKind: DlFailureKind?,
-+    /** Automatic retries already spent on this item since the app started. */
-+    val autoRetries: Int,
-+)
++/** Decides which failed items may recover on their own. Pure: this file may only import `kotlin.*`. */
++object FailedRecoveryPolicy {
++    /** A network failure is not retried again right away: a flapping connection must not burn retries in a loop. */
++    const val MIN_NETWORK_RETRY_AGE_MS = 60_000L
 +
-+/** Pure: which failed downloads get one more automatic try when the network comes back. */
-+object NetworkRetryPolicy {
-+    const val MAX_NETWORK_RETRIES = 2
++    /** A host that stays unreachable must end as a stable "Failed": so many automatic restarts per item, then stop. */
++    const val MAX_NETWORK_RECOVERIES = 3
 +
-+    fun idsToRetry(
-+        candidates: List<NetworkRetryCandidate>,
-+        network: DownloadNetworkState,
++    fun mayRecover(
++        kind: DlFailureKind?,
++        failedAtEpochMs: Long,
++        nowEpochMs: Long,
 +        wifiOnly: Boolean,
-+    ): List<String> {
-+        val allowed = when (network.kind) {
-+            DownloadNetworkKind.Wifi -> true
-+            DownloadNetworkKind.Cellular -> !wifiOnly
-+            DownloadNetworkKind.None, DownloadNetworkKind.Unknown -> false
++        network: DownloadNetworkState,
++        networkRecoveriesSoFar: Int = 0,
++    ): Boolean = when (kind) {
++        DlFailureKind.LinkExpired -> DownloadNetworkGate.canResolve(network)
++        DlFailureKind.Network -> {
++            val connected = network.kind == DownloadNetworkKind.Wifi ||
++                (network.kind == DownloadNetworkKind.Cellular && !wifiOnly)
++            // A clock that went backwards counts as old enough.
++            val oldEnough = nowEpochMs - failedAtEpochMs >= MIN_NETWORK_RETRY_AGE_MS || nowEpochMs < failedAtEpochMs
++            connected && oldEnough && networkRecoveriesSoFar < MAX_NETWORK_RECOVERIES
 +        }
-+        if (!allowed) return emptyList()
-+        return candidates
-+            .filter {
-+                it.state == DlState.Failed &&
-+                    it.failureKind == DlFailureKind.Network &&
-+                    it.autoRetries < MAX_NETWORK_RETRIES
-+            }
-+            .map { it.id }
++        else -> false
 +    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/TransferErrorPolicy.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/TransferErrorPolicy.kt
@@ -11015,10 +11100,10 @@ index 0000000..7e031dd
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
 new file mode 100644
-index 0000000..db4634c
+index 0000000..b3785cc
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,169 @@
 +package com.nuvio.app.features.downloads.core
 +
 +import kotlin.test.Test
@@ -11069,6 +11154,65 @@ index 0000000..db4634c
 +            DlState.Failed, failed(DlFailureKind.Network, autoSelected = false, hasSourceUrl = false), DlEvent.UserRetry,
 +        )
 +        assertEquals(DlState.Failed, t.next)
++    }
++
++    private fun recover(state: DlState, ctx: DlContext) =
++        DownloadStateMachine.reduce(state, ctx, DlEvent.AutoRecover)
++
++    @Test
++    fun autoRecoverExpiredAutoSelectedLinkResolvesAgain() {
++        val ctx = failed(DlFailureKind.LinkExpired, autoSelected = true).copy(resolveAttempts = 0)
++        val t = recover(DlState.Failed, ctx)
++        assertEquals(DlState.Queued, t.next)
++        assertEquals(1, t.context.resolveAttempts)
++        assertEquals(false, t.context.hasSourceUrl)
++        assertEquals(null, t.context.failureKind)
++        assertTrue(DlEffect.StartResolve in t.effects)
++    }
++
++    @Test
++    fun autoRecoverExpiredLinkStaysFailedWhenAttemptsUsed() {
++        val ctx = failed(DlFailureKind.LinkExpired, autoSelected = true)
++            .copy(resolveAttempts = DownloadStateMachine.MAX_RESOLVE_ATTEMPTS)
++        val t = recover(DlState.Failed, ctx)
++        assertEquals(DlState.Failed, t.next)
++        assertEquals(false, t.changed)
++    }
++
++    @Test
++    fun autoRecoverExpiredHandPickedLinkStaysFailed() {
++        val t = recover(DlState.Failed, failed(DlFailureKind.LinkExpired, autoSelected = false).copy(resolveAttempts = 0))
++        assertEquals(DlState.Failed, t.next)
++        assertEquals(false, t.changed)
++    }
++
++    @Test
++    fun autoRecoverNetworkFailureRestartsSameTransfer() {
++        val t = recover(DlState.Failed, failed(DlFailureKind.Network, autoSelected = true))
++        assertEquals(DlState.Downloading, t.next)
++        assertTrue(DlEffect.StartTransfer in t.effects)
++        assertEquals(null, t.context.failureKind)
++    }
++
++    @Test
++    fun autoRecoverNetworkFailureWithoutLinkStaysFailed() {
++        val t = recover(DlState.Failed, failed(DlFailureKind.Network, autoSelected = true, hasSourceUrl = false))
++        assertEquals(DlState.Failed, t.next)
++        assertEquals(false, t.changed)
++    }
++
++    @Test
++    fun autoRecoverStorageFailureStaysFailed() {
++        val t = recover(DlState.Failed, failed(DlFailureKind.Storage, autoSelected = true))
++        assertEquals(DlState.Failed, t.next)
++        assertEquals(false, t.changed)
++    }
++
++    @Test
++    fun autoRecoverIgnoresItemsThatAreNotFailed() {
++        val t = recover(DlState.Downloading, failed(DlFailureKind.Network, autoSelected = true))
++        assertEquals(DlState.Downloading, t.next)
++        assertEquals(false, t.changed)
 +    }
 +
 +    private val auto = DlContext(autoSelected = true, hasSourceUrl = true)
@@ -11128,94 +11272,82 @@ index 0000000..db4634c
 +        )
 +        assertEquals(DlState.Failed, second.next)
 +    }
-+
-+    @Test
-+    fun restoredDownloadingItemWithExpiredLinkIsResolvedAgain() {
-+        val ctx = auto.copy(failureKind = DlFailureKind.LinkExpired)
-+        val t = DownloadStateMachine.restoredLinkExpiredTransition(DlState.Downloading, DlState.Failed, ctx)
-+        assertEquals(DlState.Queued, t?.next)
-+        assertTrue(DlEffect.StartResolve in t!!.effects)
-+    }
-+
-+    @Test
-+    fun restoredLinkExpiredAfterTheCapOrForHandPickedStaysFailed() {
-+        val capped = auto.copy(failureKind = DlFailureKind.LinkExpired, resolveAttempts = 1)
-+        assertEquals(
-+            DlState.Failed,
-+            DownloadStateMachine.restoredLinkExpiredTransition(DlState.Downloading, DlState.Failed, capped)?.next,
-+        )
-+        val manual = DlContext(autoSelected = false, hasSourceUrl = true, failureKind = DlFailureKind.LinkExpired)
-+        assertEquals(
-+            DlState.Failed,
-+            DownloadStateMachine.restoredLinkExpiredTransition(DlState.Downloading, DlState.Failed, manual)?.next,
-+        )
-+    }
-+
-+    @Test
-+    fun restoredItemsThatWereAlreadyFailedOrFailedForOtherReasonsAreLeftAlone() {
-+        val expired = auto.copy(failureKind = DlFailureKind.LinkExpired)
-+        assertEquals(null, DownloadStateMachine.restoredLinkExpiredTransition(DlState.Failed, DlState.Failed, expired))
-+        val network = auto.copy(failureKind = DlFailureKind.Network)
-+        assertEquals(null, DownloadStateMachine.restoredLinkExpiredTransition(DlState.Downloading, DlState.Failed, network))
-+        assertEquals(null, DownloadStateMachine.restoredLinkExpiredTransition(DlState.Downloading, DlState.Paused, expired))
-+    }
 +}
-diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicyTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicyTest.kt
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicyTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicyTest.kt
 new file mode 100644
-index 0000000..2336c18
+index 0000000..fbb6b5e
 --- /dev/null
-+++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/NetworkRetryPolicyTest.kt
-@@ -0,0 +1,52 @@
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicyTest.kt
+@@ -0,0 +1,71 @@
 +package com.nuvio.app.features.downloads.core
 +
 +import kotlin.test.Test
 +import kotlin.test.assertEquals
 +
-+class NetworkRetryPolicyTest {
++class FailedRecoveryPolicyTest {
 +    private val wifi = DownloadNetworkState(kind = DownloadNetworkKind.Wifi)
 +    private val cellular = DownloadNetworkState(kind = DownloadNetworkKind.Cellular)
++    private val none = DownloadNetworkState(kind = DownloadNetworkKind.None)
++    private val unknown = DownloadNetworkState(kind = DownloadNetworkKind.Unknown)
++    private val now = 1_000_000L
++    private val old = now - FailedRecoveryPolicy.MIN_NETWORK_RETRY_AGE_MS
 +
-+    private fun item(
-+        id: String = "a",
-+        state: DlState = DlState.Failed,
-+        kind: DlFailureKind? = DlFailureKind.Network,
-+        retries: Int = 0,
-+    ) = NetworkRetryCandidate(id, state, kind, retries)
++    private fun may(
++        kind: DlFailureKind?,
++        network: DownloadNetworkState,
++        failedAt: Long = old,
++        wifiOnly: Boolean = true,
++    ) = FailedRecoveryPolicy.mayRecover(kind, failedAt, now, wifiOnly, network)
 +
 +    @Test
-+    fun retriesNetworkFailureUnderCapOnWifi() {
-+        assertEquals(listOf("a"), NetworkRetryPolicy.idsToRetry(listOf(item()), wifi, wifiOnly = true))
-+        assertEquals(listOf("a"), NetworkRetryPolicy.idsToRetry(listOf(item(retries = 1)), wifi, wifiOnly = true))
++    fun expiredLinkRecoversWithAnyNetworkExceptNone() {
++        assertEquals(true, may(DlFailureKind.LinkExpired, wifi))
++        assertEquals(true, may(DlFailureKind.LinkExpired, cellular))
++        assertEquals(true, may(DlFailureKind.LinkExpired, unknown))
++        assertEquals(false, may(DlFailureKind.LinkExpired, none))
 +    }
 +
 +    @Test
-+    fun stopsAtCap() {
-+        assertEquals(
-+            emptyList(),
-+            NetworkRetryPolicy.idsToRetry(listOf(item(retries = NetworkRetryPolicy.MAX_NETWORK_RETRIES)), wifi, true),
-+        )
++    fun networkFailureRecoversOnWifiWhenOldEnough() {
++        assertEquals(true, may(DlFailureKind.Network, wifi))
 +    }
 +
 +    @Test
-+    fun ignoresOtherFailureKindsAndStates() {
-+        val items = listOf(
-+            item("b", kind = DlFailureKind.Http),
-+            item("c", kind = DlFailureKind.LinkExpired),
-+            item("d", kind = null),
-+            item("e", state = DlState.Paused),
-+            item("f", state = DlState.Downloading),
-+        )
-+        assertEquals(emptyList(), NetworkRetryPolicy.idsToRetry(items, wifi, wifiOnly = false))
++    fun networkFailureWaitsWhenTooFresh() {
++        assertEquals(false, may(DlFailureKind.Network, wifi, failedAt = old + 1))
 +    }
 +
 +    @Test
-+    fun respectsWifiOnlyAndNoNetwork() {
-+        assertEquals(emptyList(), NetworkRetryPolicy.idsToRetry(listOf(item()), cellular, wifiOnly = true))
-+        assertEquals(listOf("a"), NetworkRetryPolicy.idsToRetry(listOf(item()), cellular, wifiOnly = false))
-+        listOf(DownloadNetworkKind.None, DownloadNetworkKind.Unknown).forEach {
-+            val net = DownloadNetworkState(kind = it)
-+            assertEquals(emptyList(), NetworkRetryPolicy.idsToRetry(listOf(item()), net, wifiOnly = false))
-+        }
++    fun networkFailureRecoversWhenClockWentBackwards() {
++        assertEquals(true, may(DlFailureKind.Network, wifi, failedAt = now + 5_000L))
++    }
++
++    @Test
++    fun networkFailureOnCellularNeedsWifiOnlyOff() {
++        assertEquals(false, may(DlFailureKind.Network, cellular, wifiOnly = true))
++        assertEquals(true, may(DlFailureKind.Network, cellular, wifiOnly = false))
++    }
++
++    @Test
++    fun networkFailureNeedsKnownConnection() {
++        assertEquals(false, may(DlFailureKind.Network, unknown, wifiOnly = false))
++        assertEquals(false, may(DlFailureKind.Network, none, wifiOnly = false))
++    }
++
++    @Test
++    fun otherKindsAndNullNeverRecover() {
++        assertEquals(false, may(DlFailureKind.Storage, wifi))
++        assertEquals(false, may(DlFailureKind.Http, wifi))
++        assertEquals(false, may(null, wifi))
++    }
++
++    @Test
++    fun networkFailureStopsRecoveringAfterTheCap() {
++        val last = FailedRecoveryPolicy.MAX_NETWORK_RECOVERIES - 1
++        assertEquals(true, FailedRecoveryPolicy.mayRecover(DlFailureKind.Network, old, now, true, wifi, last))
++        assertEquals(false, FailedRecoveryPolicy.mayRecover(DlFailureKind.Network, old, now, true, wifi, last + 1))
++        // The cap is for network failures only; an expired link is bounded by its resolve attempts.
++        assertEquals(true, FailedRecoveryPolicy.mayRecover(DlFailureKind.LinkExpired, old, now, true, wifi, last + 1))
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/TransferErrorPolicyTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/TransferErrorPolicyTest.kt
