@@ -28,7 +28,7 @@ Current work: Clip finder (share a TikTok/Instagram clip, resume the episode at 
 - docs/SPEC.md: what Clip finder must do, with pass/fail checks.
 - docs/ARCHITECTURE.md: how the fork ships, existing code to reuse, data flow, glossary.
 - docs/PLAN.md: milestones (old implementation notes: docs/plan-notes/, huge, open only when needed).
-- docs/CLIPFINDER-SMOOTH.md: plan for milestone 9. docs/LESSONS.md: past mistakes. FORK.md: TestFlight setup.
+- docs/CLIPFINDER-IDEAS.md: milestone 11 (ranked ideas, downloads findings). docs/CLIPFINDER-SMOOTH.md: plan for milestone 9. docs/LESSONS.md: past mistakes. FORK.md: TestFlight setup.
 
 ## Fork notes
 - Original: NuvioMedia/NuvioMobile. Branch here: `cmp-rewrite`.
