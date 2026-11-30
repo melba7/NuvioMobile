@@ -414,10 +414,10 @@ index 0000000..4685715
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipEpisodeCache.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipEpisodeCache.kt
 new file mode 100644
-index 0000000..4430b17
+index 0000000..8350b1d
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipEpisodeCache.kt
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,67 @@
 +package com.nuvio.app.features.clipfinder
 +
 +/**
@@ -455,13 +455,16 @@ index 0000000..4430b17
 +                ).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ') }
 +            }
 +
-+        /** The list, or null when the text is not one of ours, is older than a day, or has a line that does not read. */
-+        fun decode(text: String, current: Long): List<ClipEpisode>? {
++        /**
++         * The list, or null when the text is not one of ours, is older than [maxAgeMs] (a day unless said otherwise),
++         * or has a line that does not read.
++         */
++        fun decode(text: String, current: Long, maxAgeMs: Long = TTL_MS): List<ClipEpisode>? {
 +            val lines = text.lines()
 +            val head = lines.firstOrNull()?.split('\t') ?: return null
 +            if (head.size != 2 || head[0] != HEADER) return null
 +            val stamp = head[1].toLongOrNull() ?: return null
-+            if (current - stamp !in 0L..TTL_MS) return null
++            if (current - stamp !in 0L..maxAgeMs) return null
 +            val episodes = lines.drop(1).filter { it.isNotEmpty() }.map { line ->
 +                val parts = line.split('\t')
 +                if (parts.size != FIELDS || parts[0].isBlank() || parts[1].isBlank()) return null
@@ -1068,10 +1071,10 @@ index 0000000..68349ae
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
 new file mode 100644
-index 0000000..19adcfa
+index 0000000..423a86f
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderPipeline.kt
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,469 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -1112,8 +1115,9 @@ index 0000000..19adcfa
 +    private val webGet: suspend (String, Map<String, String>) -> ClipWebReply = { _, _ -> ClipWebReply(0, "") },
 +    private val fill: ClipShowFill? = null,
 +    private val history: ClipHistory? = null,
++    kept: ClipKeptShows? = null,
 +) {
-+    private val showSearch = ClipShowSearch(finder, loadEpisodes, subtitles, now, work)
++    private val showSearch = ClipShowSearch(finder, loadEpisodes, subtitles, now, work, kept)
 +
 +    private class NativeResult(
 +        val page: String? = null,
@@ -1536,7 +1540,7 @@ index 0000000..19adcfa
 +        private val SEARCH_NOTES = setOf(
 +            "Show typed", "Known titles", "Searches", "Names heard", "Name check", "Show guesses", "Search", "Subtitles",
 +            "Match", "Candidates", "Matched subtitle", "Show from the caption", "Timings", "Stream order", "Player", "Kept for next time",
-+            "Player subtitles",
++            "Player subtitles", "Kept shows",
 +        )
 +    }
 +}
@@ -1667,10 +1671,10 @@ index 0000000..07b2c44
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
 new file mode 100644
-index 0000000..0e5173d
+index 0000000..0791192
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipFinderSession.kt
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,317 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import com.nuvio.app.features.addons.AddonRepository
@@ -1749,6 +1753,7 @@ index 0000000..0e5173d
 +            webGet = ::clipWebGet,
 +            fill = ClipShowFill(loadEpisodes, subtitles, ::epochMs),
 +            history = historyOf(native),
++            kept = ClipKeptShows(memory, cache, subtitles, ::epochMs),
 +        )
 +        pipeline = created
 +        val armed = ClipPlayTargets.current()
@@ -2447,6 +2452,66 @@ index 0000000..4ae71e2
 +    private fun size(text: String): String = "${text.length / 1024} KB"
 +
 +    private fun yesNo(value: Boolean): String = if (value) "yes" else "no"
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShows.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShows.kt
+new file mode 100644
+index 0000000..53f89bb
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShows.kt
+@@ -0,0 +1,54 @@
++package com.nuvio.app.features.clipfinder
++
++/**
++ * The first look of a search: the shows of earlier clips ([ClipMemory], most shared first, at most [MAX_SHOWS]),
++ * each searched in the subtitle files already on this phone. Nothing is fetched: the episode lists are read from
++ * the cache even when older than a day (a list only names the files), and the subtitle search gets a deadline that
++ * has passed, so it reads the disk and stops. The best episodes carry over from show to show. Stops at a decisive
++ * match, after [MAX_MS], or after [MAX_FILES] files. Most clips are of a show shared before, so this often
++ * answers in a second or two, before any suspect is guessed.
++ */
++class ClipKeptShows(
++    private val memory: ClipMemory,
++    private val cache: ClipSubtitleCache,
++    private val subtitles: EpisodeSubtitleSource,
++    private val now: () -> Long,
++) {
++    /**
++     * [owners]: video id -> its show and episode, for the answers. [files]: subtitle files read, over all shows.
++     * [shows]: how many shows had an episode list to search.
++     */
++    class Found(
++        val result: EpisodeSubtitleSource.SearchResult,
++        val owners: Map<String, Pair<ShowGuess, ClipEpisode>>,
++        val files: Int,
++        val shows: Int,
++    )
++
++    /** The search of the kept files for [lines], or null when no subtitle file of a kept show is on this phone. */
++    suspend fun search(lines: List<ClipLine>): Found? {
++        val started = now()
++        val owners = mutableMapOf<String, Pair<ShowGuess, ClipEpisode>>()
++        var result: EpisodeSubtitleSource.SearchResult? = null
++        var files = 0
++        var searched = 0
++        for (show in runCatching { memory.shows() }.getOrDefault(emptyList()).take(MAX_SHOWS)) {
++            val text = runCatching { cache.read(ClipEpisodeCache.KEY_PREFIX + show.metaId) }.getOrNull() ?: continue
++            val list = ClipEpisodeCache.decode(text, now(), Long.MAX_VALUE) ?: continue
++            val episodes = orderEpisodes(list, ClipHint(), limit = Int.MAX_VALUE)
++            for (episode in episodes) owners[episode.videoId] = show to episode
++            searched++
++            val found = subtitles.search(show.metaId, episodes, lines, deadlineMs = 0L, keep = result?.best.orEmpty())
++            files += found.tried
++            result = found
++            if (found.decisive || now() - started >= MAX_MS || files >= MAX_FILES) break
++        }
++        return result?.takeIf { files > 0 }?.let { Found(it, owners, files, searched) }
++    }
++
++    companion object {
++        const val MAX_SHOWS = 8
++        const val MAX_MS = 2_000L
++        const val MAX_FILES = 1_000
++    }
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInput.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInput.kt
 new file mode 100644
@@ -3780,10 +3845,10 @@ index 0000000..ca83065
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinder.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinder.kt
 new file mode 100644
-index 0000000..e584c4e
+index 0000000..601c072
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinder.kt
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,227 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlinx.coroutines.async
@@ -3812,6 +3877,10 @@ index 0000000..e584c4e
 +) {
 +    private val searches = mutableListOf<String>()
 +
++    /** True when the last [find] did not wait for Apple's model because a clue already named a show ([find]'s `patient`). */
++    var modelSkipped: Boolean = false
++        private set
++
 +    /**
 +     * Answers of searches that found something, so the prefetch and the real search do not ask the catalogs twice.
 +     * A failed or empty one is asked again: [clipSearchShows] gives an empty list when every catalog timed out.
@@ -3825,10 +3894,13 @@ index 0000000..e584c4e
 +        max: Int = MAX_SHOWS,
 +        /** False: Apple's model is not asked (the search while listening, so the model does not slow listening down). */
 +        useModel: Boolean = true,
++        /** False: when a clue already scores [QUICK_SCORE] or more, Apple's model is not waited for ([modelSkipped]). */
++        patient: Boolean = true,
 +        onNote: (label: String, value: String) -> Unit = { _, _ -> },
 +    ): List<ClipSuspect> {
 +        searches.clear()
-+        val suspects = pick(clues, lines, max, useModel, onNote)
++        modelSkipped = false
++        val suspects = pick(clues, lines, max, useModel, patient, onNote)
 +        onNote("Searches", searches.joinToString().ifBlank { "none" }.take(500))
 +        return suspects
 +    }
@@ -3837,12 +3909,12 @@ index 0000000..e584c4e
 +     * Apple's model is asked beside the searches (it takes seconds) and its answer is read where it always was,
 +     * in step 5b; when that step is not reached the question is dropped.
 +     */
-+    private suspend fun pick(clues: ClipClues, lines: List<ClipLine>, max: Int, useModel: Boolean, onNote: (String, String) -> Unit): List<ClipSuspect> =
++    private suspend fun pick(clues: ClipClues, lines: List<ClipLine>, max: Int, useModel: Boolean, patient: Boolean, onNote: (String, String) -> Unit): List<ClipSuspect> =
 +        coroutineScope {
 +            val asked = useModel && clues.picked == null && clues.typed.isBlank() && lines.isNotEmpty()
 +            val model = if (asked) async { clipQuietly { askModel(ClipModelGuess.prompt(clues, lines)) } ?: ClipModelAnswer(problem = "failed") } else null
 +            try {
-+                pickFrom(clues, lines, max, onNote, model)
++                pickFrom(clues, lines, max, patient, onNote, model)
 +            } finally {
 +                model?.cancel()
 +            }
@@ -3852,6 +3924,7 @@ index 0000000..e584c4e
 +        clues: ClipClues,
 +        lines: List<ClipLine>,
 +        max: Int,
++        patient: Boolean,
 +        onNote: (String, String) -> Unit,
 +        model: Deferred<ClipModelAnswer>?,
 +    ): List<ClipSuspect> {
@@ -3942,14 +4015,19 @@ index 0000000..e584c4e
 +
 +        // 5b. Apple's on-device model reads what was heard and names up to 3 titles: weak clues, confirmed like all others.
 +        if (top() < 90 && lines.isNotEmpty() && model != null) {
-+            val answer = model.await()
-+            val named = ClipModelGuess.names(answer.text)
-+            onNote("Apple's model", answer.problem.ifBlank { named.joinToString().ifBlank { "named nothing" } })
-+            for (name in named) {
-+                val hit = known.firstOrNull { ClipNames.key(it.name) == ClipNames.key(name) }
-+                    ?: safeSearch(name).firstOrNull { ClipNames.key(it.name) == ClipNames.key(name) }
-+                    ?: continue
-+                add(hit, 60, "Apple's model")
++            if (!patient && top() >= QUICK_SCORE) {
++                modelSkipped = true
++                onNote("Apple's model", "not waited for: a clue already names a show")
++            } else {
++                val answer = model.await()
++                val named = ClipModelGuess.names(answer.text)
++                onNote("Apple's model", answer.problem.ifBlank { named.joinToString().ifBlank { "named nothing" } })
++                for (name in named) {
++                    val hit = known.firstOrNull { ClipNames.key(it.name) == ClipNames.key(name) }
++                        ?: safeSearch(name).firstOrNull { ClipNames.key(it.name) == ClipNames.key(name) }
++                        ?: continue
++                    add(hit, 60, "Apple's model")
++                }
 +            }
 +        }
 +
@@ -3992,6 +4070,8 @@ index 0000000..e584c4e
 +        const val MAX_SHOWS = ClipNameCheck.MAX_SUSPECTS
 +        /** A show tapped in the pick list. */
 +        const val PICKED_SCORE = 110
++        /** With `patient = false`, a suspect scoring this much means Apple's model is not waited for. */
++        const val QUICK_SCORE = 70
 +        /** A show named in words in the caption scores this much; it then beats the poster's earlier show. */
 +        private const val NAMED_SCORE = 85
 +    }
@@ -4059,10 +4139,10 @@ index 0000000..67e7526
 +    listOfNotNull(show.year, if (show.type == "movie") "Movie" else "Series").joinToString(" · ")
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt
 new file mode 100644
-index 0000000..b486da7
+index 0000000..fb6b76b
 --- /dev/null
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearch.kt
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,228 @@
 +package com.nuvio.app.features.clipfinder
 +
 +import kotlin.coroutines.CoroutineContext
@@ -4094,11 +4174,15 @@ index 0000000..b486da7
 +    private val subtitles: EpisodeSubtitleSource,
 +    private val now: () -> Long,
 +    private val work: CoroutineContext,
++    /** The first look in the files kept from earlier clips; null: no such look. */
++    private val kept: ClipKeptShows? = null,
 +) {
 +    /**
 +     * [warm]: ids of episodes whose subtitles are in the cache. Read first (they rank early), and filled while
 +     * searching, so a search on the lines heard so far leaves its files for the one on all lines.
-+     * [useModel]: false for that search while listening, so Apple's model does not slow listening down.
++     * [useModel]: false for that search while listening, so Apple's model does not slow listening down. When a
++     * clue already names a show, Apple's model is not waited for; if that show does not answer, the model is
++     * asked after all and the shows it names are searched too (one more round, keeping the best so far).
 +     */
 +    suspend fun run(
 +        clues: ClipClues,
@@ -4110,7 +4194,18 @@ index 0000000..b486da7
 +        note: (String, String) -> Unit,
 +        progress: (String) -> Unit,
 +    ): ClipShowOutcome {
-+        var suspects = finder.find(clues, lines, useModel = useModel, onNote = note)
++        // Shows of earlier clips, in the subtitle files already on the phone: no guessing, no network. Not for a typed or picked show.
++        if (kept != null && clues.typed.isBlank() && clues.picked == null) {
++            val found = withContext(work) { kept.search(lines) }
++            timings.lap("kept shows", "${found?.files ?: 0} files")
++            if (found != null && found.result.decisive) {
++                note("Kept shows", "found in ${found.files} files of ${found.shows} shows on this phone")
++                return outcomeOf(lines, found.result.best, found.result.candidates, found.owners, note)
++            }
++            if (found != null) note("Kept shows", "nothing sure in ${found.files} files")
++        }
++        var suspects = finder.find(clues, lines, useModel = useModel, patient = false, onNote = note)
++        val modelSkipped = finder.modelSkipped
 +        timings.lap("guess")
 +        val hint = ClipNames.hint(clues, lines)
 +        // Episodes fetched beside listening (the page's show, or an earlier run on the first heard lines) are tried first.
@@ -4147,50 +4242,81 @@ index 0000000..b486da7
 +        if (chosen.isEmpty()) return ClipShowOutcome(failure = if (clues.typed.isBlank()) ClipMessages.NO_SHOW else ClipMessages.NO_TYPED_SHOW)
 +        val deadline = now() + ClipFinderPipeline.SEARCH_BUDGET_MS
 +        val owners = mutableMapOf<String, Pair<ShowGuess, ClipEpisode>>()
-+        progress("Loading the episode list of ${chosen.joinToString { it.show.name }}")
-+        // The lists load side by side; the top show's is waited for, the others' only for a while.
-+        val lists = coroutineScope {
-+            chosen.mapIndexed { index, suspect ->
-+                async {
-+                    val episodes = if (index == 0) episodesOf(suspect.show) else withTimeoutOrNull(OTHER_LIST_MS) { episodesOf(suspect.show) }.orEmpty()
-+                    suspect.show to episodes
-+                }
-+            }.awaitAll().filter { it.second.isNotEmpty() }
-+        }
-+        timings.lap("episode list")
-+        for ((guess, episodes) in lists) {
-+            val total = episodeLists[guess.metaId]?.size ?: 0
-+            if (total > MAX_SEARCHED_EPISODES) note("Search", "${guess.name}: $MAX_SEARCHED_EPISODES of $total episodes searched")
-+            for (episode in episodes) owners[episode.videoId] = guess to episode
-+        }
-+        var best = emptyList<EpisodeCues>()
-+        var candidates = emptyList<ClipCandidate>()
-+        var tried = 0
-+        var withSubtitles = 0
-+        var listFailed = 0
-+        if (lists.isNotEmpty()) {
++
++        /** Loads the episode lists of [shows], mixes their episodes and searches the subtitles, [keep] being the best of an earlier round. */
++        suspend fun searchShows(shows: List<ShowGuess>, onlyFirst: Boolean, keep: List<EpisodeCues>, second: Boolean): Round {
++            val again = if (second) " 2" else ""
++            progress("Loading the episode list of ${shows.joinToString { it.name }}")
++            // The lists load side by side; the top show's is waited for, the others' only for a while.
++            val lists = coroutineScope {
++                shows.mapIndexed { index, show ->
++                    async {
++                        val episodes = if (index == 0) episodesOf(show) else withTimeoutOrNull(OTHER_LIST_MS) { episodesOf(show) }.orEmpty()
++                        show to episodes
++                    }
++                }.awaitAll().filter { it.second.isNotEmpty() }
++            }
++            timings.lap("episode list$again")
++            for ((guess, episodes) in lists) {
++                val total = episodeLists[guess.metaId]?.size ?: 0
++                if (total > MAX_SEARCHED_EPISODES) note("Search", "${guess.name}: $MAX_SEARCHED_EPISODES of $total episodes searched")
++                for (episode in episodes) owners[episode.videoId] = guess to episode
++            }
++            if (lists.isEmpty()) return Round(null, emptyList())
 +            // Names heard that point to one show settle it: search that show alone, as before.
-+            val searched = if (namesPickedOne) lists.take(1) else lists
++            val searched = if (onlyFirst) lists.take(1) else lists
 +            val mixed = interleave(searched.map { it.second })
 +            val showNames = searched.joinToString { it.first.name }
 +            val showIds = owners.mapValues { it.value.first.metaId }
 +            val searchDeadline = minOf(deadline, now() + ClipFinderPipeline.SHOW_BUDGET_MS * searched.size)
 +            val result = withContext(work) {
-+                subtitles.search(lists.first().first.metaId, mixed, lines, searchDeadline, emptyList(), { done, total, found ->
++                subtitles.search(lists.first().first.metaId, mixed, lines, searchDeadline, keep, { done, total, found ->
 +                    progress("Searching $showNames: $done of $total episodes, $found with subtitles")
 +                }, warm, showIds)
 +            }
-+            timings.lap("subtitles", "${result.tried} episodes")
-+            best = result.best
-+            candidates = result.candidates
-+            tried = result.tried
-+            withSubtitles = result.withSubtitles
-+            listFailed = result.listFailed
++            timings.lap("subtitles$again", "${result.tried} episodes")
 +            if (!result.decisive && result.tried < mixed.size) note("Search", "stopped at the time limit in $showNames")
++            return Round(result, searched.map { it.first })
++        }
++
++        var round = searchShows(chosen.map { it.show }, namesPickedOne, emptyList(), second = false)
++        var result = round.result
++        var tried = result?.tried ?: 0
++        var withSubtitles = result?.withSubtitles ?: 0
++        var listFailed = result?.listFailed ?: 0
++        // A clue named a show, so Apple's model was not waited for. Its show is searched only when that one did not answer.
++        val top = result?.candidates?.firstOrNull { it.hits >= ClipMatcher.MIN_HITS && it.videoId in owners }
++        if (useModel && modelSkipped && top?.confident != true && now() < deadline) {
++            val searchedIds = round.shows.map { it.metaId }.toSet()
++            val more = finder.find(clues, lines, useModel = useModel, patient = true, onNote = note)
++                .map { it.show }.filter { it.metaId !in searchedIds }.take(ClipNameCheck.KEEP)
++            if (more.isNotEmpty()) {
++                round = searchShows(more, onlyFirst = false, keep = result?.best.orEmpty(), second = true)
++                round.result?.let {
++                    tried += it.tried
++                    withSubtitles += it.withSubtitles
++                    listFailed += it.listFailed
++                    result = it
++                }
++            }
 +        }
 +        note("Subtitles", "$withSubtitles of $tried episodes" + if (listFailed > 0) ", $listFailed lists failed" else "")
 +        if (tried == 0) return ClipShowOutcome(failure = ClipMessages.NO_EPISODES)
 +        if (withSubtitles == 0) return ClipShowOutcome(failure = ClipMessages.NO_SUBTITLES)
++        return outcomeOf(lines, result?.best.orEmpty(), result?.candidates.orEmpty(), owners, note)
++    }
++
++    /** What the lists of one round gave: the search result (null when no show had episodes) and the shows searched. */
++    private class Round(val result: EpisodeSubtitleSource.SearchResult?, val shows: List<ShowGuess>)
++
++    /** The answers (episode, matched lines, subtitle file) for the candidates, with the "Match", "Candidates" and "Matched subtitle" notes. */
++    private fun outcomeOf(
++        lines: List<ClipLine>,
++        best: List<EpisodeCues>,
++        candidates: List<ClipCandidate>,
++        owners: Map<String, Pair<ShowGuess, ClipEpisode>>,
++        note: (String, String) -> Unit,
++    ): ClipShowOutcome {
 +        note("Match", matchNote(lines, candidates))
 +        val cuesOf = best.associateBy { it.videoId }
 +        val answers = candidates.filter { it.hits >= ClipMatcher.MIN_HITS }.mapNotNull { candidate ->
@@ -5503,7 +5629,7 @@ index 82c789f..d572990 100644
          scheduleSmart(0L)
      }
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
-index 25e6b24..b86bae0 100644
+index 25e6b24..9977c39 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/DownloadsRepository.kt
 @@ -3,12 +3,14 @@ package com.nuvio.app.features.downloads
@@ -5575,7 +5701,17 @@ index 25e6b24..b86bae0 100644
      }
  
      private fun startDownload(item: DownloadItem) {
-@@ -836,6 +862,7 @@ object DownloadsRepository {
+@@ -830,12 +856,17 @@ object DownloadsRepository {
+                 totalBytes = totalBytes?.takeIf { it > 0L } ?: current.totalBytes,
+                 updatedAtEpochMs = now,
+                 errorMessage = null,
++                resolveAttempts = DownloadStateMachine.resolveAttemptsAfterProgress(
++                    current.resolveAttempts,
++                    downloadedBytes,
++                ),
+             )
+         }
+     }
  
      private fun onTransferSucceeded(id: String, localFileUri: String, totalBytes: Long?) {
          activeHandles.remove(id)
@@ -5613,7 +5749,7 @@ index 0000000..82fe87c
 +            looksLikePlaceholder(actualBytes, expectedBytes)
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
-index 4d08a49..20f765c 100644
+index 4d08a49..8a3b4b8 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
 @@ -34,6 +34,8 @@ sealed interface DlEvent {
@@ -5633,7 +5769,24 @@ index 4d08a49..20f765c 100644
          }
      }
  
-@@ -221,8 +224,10 @@ object DownloadStateMachine {
+@@ -83,6 +86,16 @@ object DownloadStateMachine {
+     private fun change(next: DlState?, context: DlContext, vararg effects: DlEffect): DlTransition =
+         DlTransition(next = next, context = context, effects = effects.toList(), changed = true)
+ 
++    /**
++     * A new link that downloaded real bytes ([PROVEN_LINK_BYTES] or more) has proven itself, so a later expiry may be
++     * re-resolved again. A few bytes (an error page's body) do not count: a link that serves them and then expires
++     * would otherwise be re-resolved forever.
++     */
++    fun resolveAttemptsAfterProgress(current: Int, downloadedBytes: Long): Int =
++        if (downloadedBytes >= PROVEN_LINK_BYTES) 0 else current
++
++    const val PROVEN_LINK_BYTES = 1L * 1024 * 1024
++
+     // Rows 1 and 2.
+     private fun onRequest(state: DlState?, context: DlContext): DlTransition = when (state) {
+         null -> change(DlState.Queued, context, DlEffect.Persist, DlEffect.StartResolve)
+@@ -221,8 +234,10 @@ object DownloadStateMachine {
          if (state == DlState.Failed) retryFailed(context) else unchanged(state, context)
  
      private fun retryFailed(context: DlContext): DlTransition {
@@ -5646,7 +5799,7 @@ index 4d08a49..20f765c 100644
          return when {
              reResolve -> change(
                  DlState.Queued,
-@@ -242,6 +247,43 @@ object DownloadStateMachine {
+@@ -242,6 +257,43 @@ object DownloadStateMachine {
          }
      }
  
@@ -7731,6 +7884,137 @@ index 0000000..d87bb15
 +        assertEquals(emptyList(), fromMeta.videoUrls)
 +    }
 +}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShowsTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShowsTest.kt
+new file mode 100644
+index 0000000..f657851
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipKeptShowsTest.kt
+@@ -0,0 +1,125 @@
++package com.nuvio.app.features.clipfinder
++
++import com.nuvio.app.features.player.SubtitleSyncCue
++import kotlin.coroutines.EmptyCoroutineContext
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertNotNull
++import kotlin.test.assertNull
++import kotlin.test.assertTrue
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.test.runTest
++
++/** Everything here is made up: names, ids and subtitle words. */
++@OptIn(ExperimentalCoroutinesApi::class)
++class ClipKeptShowsTest {
++    private val showA = ShowGuess("tt001", "series", "Made Up Show")
++    private val showB = ShowGuess("tt002", "series", "Invented Drama")
++    private fun episodesOf(show: ShowGuess) =
++        (1..6).map { ClipEpisode("${show.metaId}:1:$it", "${show.metaId}:1:$it", "series", 1, it, "Title $it") }
++    private fun textsOf(show: ShowGuess, seedBase: Int) = episodesOf(show).associate { it.videoId to ClipTestText.cueTexts(seedBase + it.episode!!) }
++
++    private var stored: String? = null
++    private val memory = ClipMemory({ stored }, { stored = it }, { 1_000L })
++    private val cache = MapSubtitleCache()
++    private var clock = 0L
++    private val addon = FakeSubtitleAddon(textsOf(showB, 600))
++    private val subtitles = EpisodeSubtitleSource({ _, id -> addon.list(id) }, { url -> addon.download(url) }, cache, { clock })
++    private val kept = ClipKeptShows(memory, cache, subtitles, { clock })
++    private val notes = mutableMapOf<String, String>()
++    private var guessed = 0
++
++    /** Remembers [show] [times] times, with its episode list (stamped [stamp]) and every subtitle file in the cache. */
++    private fun keep(show: ShowGuess, seedBase: Int, times: Int = 1, stamp: Long = 0L) {
++        repeat(times) { memory.remember("", show) }
++        cache.write(ClipEpisodeCache.KEY_PREFIX + show.metaId, ClipEpisodeCache.encode(episodesOf(show), stamp))
++        for ((id, texts) in textsOf(show, seedBase)) {
++            val cues = texts.mapIndexed { index, text -> SubtitleSyncCue(index * 4_000L, index * 4_000L + 3_000L, text) }
++            cache.write("${show.metaId}/$id", EpisodeSubtitleSource.encodeCues(cues))
++        }
++    }
++
++    private val clip = ClipTestText.linesFrom(ClipTestText.cueTexts(600 + 4), 20..31)
++
++    private fun showSearch(load: suspend (ShowGuess) -> List<ClipEpisode> = { episodesOf(it) }): ClipShowSearch {
++        val finder = ClipShowFinder({ _ -> guessed++; emptyList() }, { guessed++; listOf(showB) }, memory)
++        return ClipShowSearch(finder, load, subtitles, { clock }, EmptyCoroutineContext, kept)
++    }
++
++    private suspend fun ClipShowSearch.go(clues: ClipClues = ClipClues(caption = "Invented Drama the lamp scene")) =
++        run(clues, clip, null, mutableSetOf(), ClipTimings { clock }, true, { label, value -> notes[label] = value }) { }
++
++    @Test
++    fun `a remembered show is found in its kept files with no network`() = runTest {
++        keep(showB, 600)
++        val found = assertNotNull(kept.search(clip))
++        assertTrue(found.result.decisive)
++        assertEquals("tt002:1:4", found.result.candidates.first().videoId)
++        assertEquals(showB to episodesOf(showB)[3], found.owners["tt002:1:4"])
++        assertEquals(6, found.files)
++        assertEquals(1, found.shows)
++        assertEquals(0, addon.listCalls)
++        assertTrue(addon.downloaded.isEmpty())
++    }
++
++    @Test
++    fun `the best episodes carry over from one show to the next`() = runTest {
++        keep(showA, 500, times = 2)
++        keep(showB, 600)
++        val found = assertNotNull(kept.search(clip))
++        assertTrue(found.result.decisive)
++        assertEquals("tt002:1:4", found.result.candidates.first().videoId)
++        assertEquals(2, found.shows)
++        assertEquals(12, found.files)
++    }
++
++    @Test
++    fun `nothing kept gives null`() = runTest {
++        assertNull(kept.search(clip))
++        memory.remember("", showB)
++        assertNull(kept.search(clip), "a remembered show with no episode list and no files")
++    }
++
++    @Test
++    fun `an episode list older than a day is still used`() = runTest {
++        keep(showB, 600, stamp = 0L)
++        clock = 2 * ClipEpisodeCache.TTL_MS
++        val found = assertNotNull(kept.search(clip))
++        assertTrue(found.result.decisive)
++        assertEquals(0, addon.listCalls)
++        assertNull(ClipEpisodeCache.decode(cache.read(ClipEpisodeCache.KEY_PREFIX + showB.metaId)!!, clock), "the normal reader still refuses it")
++    }
++
++    @Test
++    fun `a decisive kept pass answers before any show is guessed`() = runTest {
++        keep(showB, 600)
++        val outcome = showSearch { error("no episode list should be loaded") }.go()
++        assertEquals("tt002:1:4", outcome.answers.first().candidate.videoId)
++        assertEquals("Invented Drama", outcome.answers.first().show.name)
++        assertEquals(0, guessed)
++        assertEquals(0, addon.listCalls)
++        assertEquals("found in 6 files of 1 shows on this phone", notes["Kept shows"])
++        assertTrue(notes.getValue("Candidates").toInt() >= 1)
++        assertTrue("Matched subtitle" in notes && "Match" in notes)
++    }
++
++    @Test
++    fun `a kept pass that is not sure goes on with the normal search`() = runTest {
++        keep(showA, 500)
++        val outcome = showSearch().go()
++        assertEquals("nothing sure in 6 files", notes["Kept shows"])
++        assertTrue(guessed > 0)
++        assertEquals("tt002:1:4", outcome.answers.first().candidate.videoId)
++        assertTrue(addon.listCalls > 0, "the show was found by the normal search")
++    }
++
++    @Test
++    fun `a typed show name skips the kept pass`() = runTest {
++        keep(showB, 600)
++        val outcome = showSearch().go(ClipClues(typed = "Invented Drama"))
++        assertFalse("Kept shows" in notes)
++        assertTrue(guessed > 0)
++        assertEquals("tt002:1:4", outcome.answers.first().candidate.videoId)
++    }
++}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInputTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipLinkInputTest.kt
 new file mode 100644
 index 0000000..da20548
@@ -9071,6 +9355,72 @@ index 0000000..9745cf0
 +        assertTrue(seen < episodes.size, "no new episode was started after the cancel")
 +    }
 +}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
+new file mode 100644
+index 0000000..925052e
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
+@@ -0,0 +1,60 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertFalse
++import kotlin.test.assertTrue
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.test.currentTime
++import kotlinx.coroutines.test.runTest
++
++/** Made-up names and words. */
++@OptIn(ExperimentalCoroutinesApi::class)
++class ClipShowFinderQuickTest {
++    private val showA = ShowGuess("tt001", "series", "Made Up Show")
++    private val memory = ClipMemory({ null }, { }, { 1_000L })
++    private val lines = listOf(ClipLine("bako ritu nesa dako", 0, 3_000))
++    private val clues = ClipClues(caption = "Made Up Show the lamp scene")
++    private val notes = mutableMapOf<String, String>()
++
++    /** The model takes 12 s to name a show. */
++    private fun finder() = ClipShowFinder({ emptyList() }, { listOf(showA) }, memory, { delay(12_000); ClipModelAnswer(text = "Other Thing") })
++
++    @Test
++    fun `not patient, a caption naming a known show does not wait for the model`() = runTest {
++        val subject = finder()
++        val found = subject.find(clues, lines, patient = false) { label, value -> notes[label] = value }
++        assertEquals(listOf("Made Up Show"), found.map { it.show.name })
++        assertEquals(85, found.first().score)
++        assertEquals(0L, currentTime)
++        assertTrue(subject.modelSkipped)
++        assertEquals("not waited for: a clue already names a show", notes["Apple's model"])
++    }
++
++    @Test
++    fun `patient by default, the model is waited for as before`() = runTest {
++        val subject = finder()
++        subject.find(clues, lines) { label, value -> notes[label] = value }
++        assertEquals(12_000L, currentTime)
++        assertFalse(subject.modelSkipped)
++        assertEquals("Other Thing", notes["Apple's model"])
++    }
++
++    @Test
++    fun `modelSkipped is reset by the next find`() = runTest {
++        val subject = finder()
++        subject.find(clues, lines, patient = false)
++        assertTrue(subject.modelSkipped)
++        subject.find(clues, lines)
++        assertFalse(subject.modelSkipped)
++    }
++
++    @Test
++    fun `not patient but no clue names a show, the model is still waited for`() = runTest {
++        val subject = finder()
++        subject.find(ClipClues(caption = "something"), lines, patient = false)
++        assertEquals(12_000L, currentTime)
++        assertFalse(subject.modelSkipped)
++    }
++}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderTest.kt
 new file mode 100644
 index 0000000..44bbb0b
@@ -9441,6 +9791,80 @@ index 0000000..1f1f211
 +        assertNull(clipYear(null))
 +        assertEquals("2009 · Series", clipPickDetail(family))
 +        assertEquals("Movie", clipPickDetail(ShowGuess("tt9", "movie", "Made Up Film")))
++    }
++}
+diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearchModelTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearchModelTest.kt
+new file mode 100644
+index 0000000..305bb85
+--- /dev/null
++++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowSearchModelTest.kt
+@@ -0,0 +1,68 @@
++package com.nuvio.app.features.clipfinder
++
++import kotlin.coroutines.EmptyCoroutineContext
++import kotlin.test.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertTrue
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.test.currentTime
++import kotlinx.coroutines.test.runTest
++
++/** Everything here is made up: names, ids and subtitle words. */
++@OptIn(ExperimentalCoroutinesApi::class)
++class ClipShowSearchModelTest {
++    private val showA = ShowGuess("tt001", "series", "Made Up Show")
++    private val showB = ShowGuess("tt002", "series", "Invented Drama")
++    private fun episodesOf(show: ShowGuess) =
++        (1..6).map { ClipEpisode("${show.metaId}:1:$it", "${show.metaId}:1:$it", "series", 1, it, "Title $it") }
++    private fun textsOf(show: ShowGuess, seedBase: Int) = episodesOf(show).associate { it.videoId to ClipTestText.cueTexts(seedBase + it.episode!!) }
++
++    private val textsA = textsOf(showA, 100)
++    private val textsB = textsOf(showB, 200)
++    private val addon = FakeSubtitleAddon(textsA + textsB)
++    private val subtitles = EpisodeSubtitleSource({ _, id -> addon.list(id) }, { url -> addon.download(url) }, MapSubtitleCache(), { 0L })
++    private val memory = ClipMemory({ null }, { }, { 1_000L })
++    private val notes = mutableMapOf<String, String>()
++    private var modelCalls = 0
++
++    /** The caption names show A; the model (12 s) names show B. */
++    private fun search() = ClipShowSearch(
++        ClipShowFinder({ emptyList() }, { listOf(showA, showB) }, memory, { modelCalls++; delay(12_000); ClipModelAnswer(text = "Invented Drama") }),
++        { episodesOf(it) },
++        subtitles,
++        { 0L },
++        EmptyCoroutineContext,
++    )
++
++    private suspend fun ClipShowSearch.go(lines: List<ClipLine>, timings: ClipTimings, useModel: Boolean = true) =
++        run(ClipClues(caption = "Made Up Show the lamp scene"), lines, null, mutableSetOf(), timings, useModel, { label, value -> notes[label] = value }) { }
++
++    @Test
++    fun `when the show a clue names does not match, the model's show is searched too`() = runTest {
++        val timings = ClipTimings { currentTime }
++        val outcome = search().go(ClipTestText.linesFrom(textsB.getValue("tt002:1:3"), 20..31), timings)
++        val top = outcome.answers.first()
++        assertEquals("tt002:1:3", top.candidate.videoId)
++        assertEquals("Invented Drama", top.show.name)
++        assertTrue(modelCalls >= 1)
++        assertEquals("Invented Drama", notes["Apple's model"], "the second look waited for the model")
++        assertTrue("subtitles 2" in timings.line(), timings.line())
++        assertTrue(currentTime >= 12_000L)
++    }
++
++    @Test
++    fun `the search beside listening has no second round`() = runTest {
++        val outcome = search().go(ClipTestText.linesFrom(textsB.getValue("tt002:1:3"), 20..31), ClipTimings { currentTime }, useModel = false)
++        assertTrue(outcome.answers.isEmpty())
++        assertEquals(0, modelCalls)
++    }
++
++    @Test
++    fun `a confident answer from the named show ends the search without the model`() = runTest {
++        val outcome = search().go(ClipTestText.linesFrom(textsA.getValue("tt001:1:3"), 20..31), ClipTimings { currentTime })
++        assertEquals("tt001:1:3", outcome.answers.first().candidate.videoId)
++        assertEquals(0L, currentTime)
++        assertEquals("not waited for: a clue already names a show", notes["Apple's model"])
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipStatusTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipStatusTest.kt
@@ -10676,10 +11100,10 @@ index 0000000..7e031dd
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
 new file mode 100644
-index 0000000..4e363a4
+index 0000000..b3785cc
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,169 @@
 +package com.nuvio.app.features.downloads.core
 +
 +import kotlin.test.Test
@@ -10789,6 +11213,64 @@ index 0000000..4e363a4
 +        val t = recover(DlState.Downloading, failed(DlFailureKind.Network, autoSelected = true))
 +        assertEquals(DlState.Downloading, t.next)
 +        assertEquals(false, t.changed)
++    }
++
++    private val auto = DlContext(autoSelected = true, hasSourceUrl = true)
++
++    @Test
++    fun linkThatExpiresTwiceIsResolvedTwiceWhenTheNewLinkMadeProgress() {
++        val first = DownloadStateMachine.reduce(
++            DlState.Downloading, auto, DlEvent.TransferFailed(DlFailureKind.LinkExpired),
++        )
++        assertEquals(DlState.Queued, first.next)
++        assertEquals(1, first.context.resolveAttempts)
++        val resolved = DownloadStateMachine.reduce(DlState.Queued, first.context, DlEvent.StreamResolved)
++        val attempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 5_000_000L)
++        assertEquals(0, attempts)
++        val second = DownloadStateMachine.reduce(
++            DlState.Downloading,
++            resolved.context.copy(resolveAttempts = attempts),
++            DlEvent.TransferFailed(DlFailureKind.LinkExpired),
++        )
++        assertEquals(DlState.Queued, second.next)
++    }
++
++    @Test
++    fun linkThatExpiresWithoutProgressStopsAtTheCap() {
++        var ctx = auto
++        var state: DlState = DlState.Downloading
++        repeat(DownloadStateMachine.MAX_RESOLVE_ATTEMPTS) {
++            val t = DownloadStateMachine.reduce(state, ctx, DlEvent.TransferFailed(DlFailureKind.LinkExpired))
++            assertEquals(DlState.Queued, t.next)
++            val resolved = DownloadStateMachine.reduce(DlState.Queued, t.context, DlEvent.StreamResolved)
++            ctx = resolved.context.copy(
++                resolveAttempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 0L),
++            )
++            state = DlState.Downloading
++        }
++        val last = DownloadStateMachine.reduce(state, ctx, DlEvent.TransferFailed(DlFailureKind.LinkExpired))
++        assertEquals(DlState.Failed, last.next)
++    }
++
++    @Test
++    fun progressWithBytesResetsAttemptsAndZeroBytesKeepsThem() {
++        assertEquals(0, DownloadStateMachine.resolveAttemptsAfterProgress(1, DownloadStateMachine.PROVEN_LINK_BYTES))
++        assertEquals(1, DownloadStateMachine.resolveAttemptsAfterProgress(1, 0L))
++    }
++
++    @Test
++    fun aFewBytesThenExpiryDoesNotLoopForever() {
++        // A link that serves an error page's few bytes and then expires: the cap still ends it as Failed.
++        val first = DownloadStateMachine.reduce(DlState.Downloading, auto, DlEvent.TransferFailed(DlFailureKind.LinkExpired))
++        val resolved = DownloadStateMachine.reduce(DlState.Queued, first.context, DlEvent.StreamResolved)
++        val attempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 2_000L)
++        assertEquals(1, attempts)
++        val second = DownloadStateMachine.reduce(
++            DlState.Downloading,
++            resolved.context.copy(resolveAttempts = attempts),
++            DlEvent.TransferFailed(DlFailureKind.LinkExpired),
++        )
++        assertEquals(DlState.Failed, second.next)
 +    }
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicyTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/FailedRecoveryPolicyTest.kt
