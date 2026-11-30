@@ -20,3 +20,4 @@
 - 2026-11-28: a podcast says its best lines twice (the opening teaser, then the real place). The matcher's "every scene is part of a compilation" rule then started the span at the teaser. When a rule joins several places, ask what happens when two of them hold the same words.
 - 2026-11-28: the 15 s lead-in was made for episodes (releases differ) and was reused for YouTube, where the captions are the video's own; SPEC 17 said "within 10 s". Check a shared constant against every caller's own pass/fail line.
 - 2026-11-30: "reset the retry count once bytes arrive" let a link that sends a few bytes and then expires loop forever (review find). A reset that re-arms a retry needs a bar that a broken source cannot reach (1 MiB here).
+- 2026-11-30: a test name in backticks with a colon does not compile for Android ("Name contains illegal characters"); use only letters, digits, spaces and commas in test names.

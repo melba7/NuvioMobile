@@ -9272,7 +9272,7 @@ index 0000000..9745cf0
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
 new file mode 100644
-index 0000000..68c71a0
+index 0000000..d987747
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/clipfinder/ClipShowFinderQuickTest.kt
 @@ -0,0 +1,60 @@
@@ -9300,7 +9300,7 @@ index 0000000..68c71a0
 +    private fun finder() = ClipShowFinder({ emptyList() }, { listOf(showA) }, memory, { delay(12_000); ClipModelAnswer(text = "Other Thing") })
 +
 +    @Test
-+    fun `not patient: a caption naming a known show does not wait for the model`() = runTest {
++    fun `not patient, a caption naming a known show does not wait for the model`() = runTest {
 +        val subject = finder()
 +        val found = subject.find(clues, lines, patient = false) { label, value -> notes[label] = value }
 +        assertEquals(listOf("Made Up Show"), found.map { it.show.name })
@@ -9329,7 +9329,7 @@ index 0000000..68c71a0
 +    }
 +
 +    @Test
-+    fun `not patient but no clue names a show: the model is still waited for`() = runTest {
++    fun `not patient but no clue names a show, the model is still waited for`() = runTest {
 +        val subject = finder()
 +        subject.find(ClipClues(caption = "something"), lines, patient = false)
 +        assertEquals(12_000L, currentTime)
