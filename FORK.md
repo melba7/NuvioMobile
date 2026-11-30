@@ -14,6 +14,9 @@ and uploads it to TestFlight:
   stream list sorted by size, Pause all / Resume all.
 - `fork/nuvio-downloads-3.patch`: uncached debrid streams (links that only play a "Downloading to
   Provider" placeholder video) are left out of the download source list and never auto-picked.
+- Download fixes made after that live in `fork/nuvio-share-resume.patch` (the patch the work tree saves
+  to), for example: failed downloads recover by themselves (expired link found again, network failure
+  restarted) when the app opens or the network comes back.
 - `fork/nuvio-share-resume.patch`: Clip finder (share a TikTok/Instagram clip, Nuvio finds the
   episode and moment). In progress; see docs/PLAN.md. Applied last.
 
