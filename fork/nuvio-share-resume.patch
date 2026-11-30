@@ -5710,16 +5710,22 @@ index 0000000..82fe87c
 +            looksLikePlaceholder(actualBytes, expectedBytes)
 +}
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
-index 4d08a49..2289898 100644
+index 4d08a49..508d558 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachine.kt
-@@ -83,6 +83,20 @@ object DownloadStateMachine {
+@@ -83,6 +83,26 @@ object DownloadStateMachine {
      private fun change(next: DlState?, context: DlContext, vararg effects: DlEffect): DlTransition =
          DlTransition(next = next, context = context, effects = effects.toList(), changed = true)
  
-+    /** A new link that downloaded real bytes has proven itself, so a later expiry may be re-resolved again. */
++    /**
++     * A new link that downloaded real bytes ([PROVEN_LINK_BYTES] or more) has proven itself, so a later expiry may be
++     * re-resolved again. A few bytes (an error page's body) do not count: a link that serves them and then expires
++     * would otherwise be re-resolved forever.
++     */
 +    fun resolveAttemptsAfterProgress(current: Int, downloadedBytes: Long): Int =
-+        if (downloadedBytes > 0L) 0 else current
++        if (downloadedBytes >= PROVEN_LINK_BYTES) 0 else current
++
++    const val PROVEN_LINK_BYTES = 1L * 1024 * 1024
 +
 +    /**
 +     * An item that was Downloading when the app closed and comes back Failed with an expired link goes through the
@@ -5734,7 +5740,7 @@ index 4d08a49..2289898 100644
      // Rows 1 and 2.
      private fun onRequest(state: DlState?, context: DlContext): DlTransition = when (state) {
          null -> change(DlState.Queued, context, DlEffect.Persist, DlEffect.StartResolve)
-@@ -221,8 +235,10 @@ object DownloadStateMachine {
+@@ -221,8 +241,10 @@ object DownloadStateMachine {
          if (state == DlState.Failed) retryFailed(context) else unchanged(state, context)
  
      private fun retryFailed(context: DlContext): DlTransition {
@@ -11009,10 +11015,10 @@ index 0000000..7e031dd
 +}
 diff --git a/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
 new file mode 100644
-index 0000000..2e422f7
+index 0000000..db4634c
 --- /dev/null
 +++ b/composeApp/src/commonTest/kotlin/com/nuvio/app/features/downloads/core/DownloadStateMachineTest.kt
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,141 @@
 +package com.nuvio.app.features.downloads.core
 +
 +import kotlin.test.Test
@@ -11075,7 +11081,7 @@ index 0000000..2e422f7
 +        assertEquals(DlState.Queued, first.next)
 +        assertEquals(1, first.context.resolveAttempts)
 +        val resolved = DownloadStateMachine.reduce(DlState.Queued, first.context, DlEvent.StreamResolved)
-+        val attempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 1_000L)
++        val attempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 5_000_000L)
 +        assertEquals(0, attempts)
 +        val second = DownloadStateMachine.reduce(
 +            DlState.Downloading,
@@ -11104,8 +11110,23 @@ index 0000000..2e422f7
 +
 +    @Test
 +    fun progressWithBytesResetsAttemptsAndZeroBytesKeepsThem() {
-+        assertEquals(0, DownloadStateMachine.resolveAttemptsAfterProgress(1, 1L))
++        assertEquals(0, DownloadStateMachine.resolveAttemptsAfterProgress(1, DownloadStateMachine.PROVEN_LINK_BYTES))
 +        assertEquals(1, DownloadStateMachine.resolveAttemptsAfterProgress(1, 0L))
++    }
++
++    @Test
++    fun aFewBytesThenExpiryDoesNotLoopForever() {
++        // A link that serves an error page's few bytes and then expires: the cap still ends it as Failed.
++        val first = DownloadStateMachine.reduce(DlState.Downloading, auto, DlEvent.TransferFailed(DlFailureKind.LinkExpired))
++        val resolved = DownloadStateMachine.reduce(DlState.Queued, first.context, DlEvent.StreamResolved)
++        val attempts = DownloadStateMachine.resolveAttemptsAfterProgress(resolved.context.resolveAttempts, 2_000L)
++        assertEquals(1, attempts)
++        val second = DownloadStateMachine.reduce(
++            DlState.Downloading,
++            resolved.context.copy(resolveAttempts = attempts),
++            DlEvent.TransferFailed(DlFailureKind.LinkExpired),
++        )
++        assertEquals(DlState.Failed, second.next)
 +    }
 +
 +    @Test
